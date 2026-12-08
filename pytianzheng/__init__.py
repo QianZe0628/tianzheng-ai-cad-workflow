@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+pytianzheng (v0.5.0) - Pythonic client library for TianzhengNativePlugin (AutoCAD 2024 + 天正 T30).
+
+Supports:
+  1. Foreground mode: tz.connect() -> main Tianzheng T30 GUI (port 18924)
+  2. True Background Worker mode: tz.connect_background() or tz.connect(background=True)
+     -> hidden background Tianzheng T30 worker (port 18925), ZERO interference to your main window!
+  3. Zero-RAM Off-Screen Side-Database mode: client.bg_new() / bg_draw() / bg_walls() / bg_save()
+     -> builds complete 2D/3D DWGs with native TDbWall in off-screen memory (<50ms, zero UI touch!)
+  4. Native GB/T A3 Architectural Blueprint PDF Plotting: prepare_plot_dwg() / plot_pdf() / batch_plot_pdf() / plot_booklet()
+     -> crisp monochrome black-on-white vector PDFs with standard GB/T 图框 + 会签栏 + 标题栏!
+"""
+
+from __future__ import annotations
+
+import json
+import urllib.request
+from typing import Any, Sequence
+
+DEFAULT_URL = "http://127.0.0.1:18924"
+DEFAULT_BG_URL = "http://127.0.0.1:18925"
+
+
+class TianzhengError(RuntimeError):
+    pass
+
+
+class TianzhengClient:
+    def __init__(self, base_url: str = DEFAULT_URL, timeout: float = 60.0, background: bool = False):
+        self.base_url = base_url.rstrip("/")
+        self.timeout = timeout
+        self.background = background
+        self._req_id = 0
+
+    def health(self) -> dict[str, Any]:
+        with urllib.request.urlopen(f"{self.base_url}/health", timeout=5) as r:
+            return json.loads(r.read().decode("utf-8"))
+
+    def call(self, tool_name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+        self._req_id += 1
+        args = dict(arguments or {})
+        if self.background and not tool_name.startswith("bg_") and tool_name not in (
+            "prepare_plot_dwg", "start_background_worker", "stop_background_worker", "background_worker_status", "set_default_mode"
+        ):
+            args.setdefault("background", True)
+        payload = {
+            "jsonrpc": "2.0",
+            "id": self._req_id,
+            "method": "tools/call",
+            "params": {"name": tool_name, "arguments": args},
+        }
+        req = urllib.request.Request(
+            f"{self.base_url}/mcp",
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json; charset=utf-8"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=self.timeout) as r:
+            resp = json.loads(r.read().decode("utf-8"))
+        if "error" in resp:
+            raise TianzhengError(str(resp["error"]))
+        text = resp["result"]["content"][0]["text"]
+        out = json.loads(text)
+        if resp["result"].get("isError") or out.get("ok") is False:
+            if "error" in out:
+                raise TianzhengError(out["error"])
+        return out
+
+    # --- High-level CAD API (works in foreground OR hidden background worker!) ---
+    def new_drawing(self, template: str = "") -> "TianzhengClient":
+        self.call("new_drawing", {"template": template})
+        return self
+
+    def open_drawing(self, path: str) -> "TianzhengClient":
+        self.call("open_drawing", {"path": path})
+        return self
+
+    def save(self, path: str) -> dict[str, Any]:
+        return self.call("save_drawing", {"path": path})
+
+    def inspect(self, filter_class: str = "", include_props: bool = True, limit: int = 100) -> dict[str, Any]:
+        return self.call("inspect_drawing", {"filter_class": filter_class, "include_props": include_props, "limit": limit})
+
+    def walls(
+        self,
+        segments: Sequence[tuple[float, float, float, float] | dict[str, float]],
+        height: float = 3000.0,
+        thickness: float = 240.0,
+        elevation: float = 0.0,
+        usage: str = "",
+        style: str = "",
+    ) -> dict[str, Any]:
+        wall_dicts = []
+        for s in segments:
+            if isinstance(s, dict):
+                wall_dicts.append(s)
+            else:
+                x1, y1, x2, y2 = s
+                wall_dicts.append({"x1": float(x1), "y1": float(y1), "x2": float(x2), "y2": float(y2)})
+        return self.call("batch_create_walls", {
+            "walls": wall_dicts, "height": float(height), "thickness": float(thickness),
+            "elevation": float(elevation), "usage": usage, "style": style,
+        })
+
+    def wall_loop(self, points: Sequence[tuple[float, float]], height: float = 3000.0,
+                  thickness: float = 240.0, elevation: float = 0.0, closed: bool = True, usage: str = "外墙") -> dict[str, Any]:
+        segs = [(points[i][0], points[i][1], points[i + 1][0], points[i + 1][1]) for i in range(len(points) - 1)]
+        if closed and len(points) >= 3:
+            segs.append((points[-1][0], points[-1][1], points[0][0], points[0][1]))
+        return self.walls(segs, height=height, thickness=thickness, elevation=elevation, usage=usage)
+
+    def set_props(self, properties: dict[str, Any], handles: Sequence[str] | None = None, filter_class: str = "") -> dict[str, Any]:
+        args: dict[str, Any] = {"properties": properties}
+        if handles: args["handles"] = list(handles)
+        if filter_class: args["filter_class"] = filter_class
+        return self.call("set_tianzheng_props", args)
+
+    def primitives(self, lines=None, circles=None, texts=None) -> dict[str, Any]:
+        return self.call("batch_draw_primitives", {"lines": lines or [], "circles": circles or [], "texts": texts or []})
+
+    def command(self, cmd: str, inputs: list[Any] | None = None) -> dict[str, Any]:
+        return self.call("run_command", {"command": cmd, "inputs": inputs or []})
+
+    def view_3d(self, view: str = "sw", visual_style: str = "Conceptual") -> dict[str, Any]:
+        return self.call("set_view_3d", {"view": view, "visual_style": visual_style})
+
+    def screenshot(self, path: str) -> dict[str, Any]:
+        return self.call("capture_viewport", {"path": path})
+
+    def delete(self, handles: Sequence[str] | None = None, all_entities: bool = False) -> dict[str, Any]:
+        return self.call("delete_entities", {"handles": list(handles or []), "all": all_entities})
+
+    def cancel(self) -> dict[str, Any]:
+        return self.call("cancel_command", {})
+
+    # --- Mode 1: Off-Screen In-Process Side-Database API (Zero UI Touch, <20ms!) ---
+    def bg_new(self, session_id: str = "", template: str = "") -> str:
+        r = self.call("bg_new_drawing", {"session_id": session_id, "template": template})
+        return str(r["session_id"])
+
+    def bg_draw(self, session_id: str, **kwargs: Any) -> dict[str, Any]:
+        payload = {"session_id": session_id}
+        payload.update(kwargs)
+        return self.call("bg_draw", payload)
+
+    def bg_walls(self, session_id: str, segments: Sequence[tuple[float, float, float, float]],
+                 height: float = 3600.0, thickness: float = 240.0, elevation: float = 0.0,
+                 usage: str = "", template_wall_dwg: str = "") -> dict[str, Any]:
+        """Create real native Tianzheng 3D TDbWall entities completely OFF-SCREEN in a Side Database (<50ms, ZERO UI touch!)."""
+        w = [{"x1": float(a), "y1": float(b), "x2": float(c), "y2": float(d)} for a, b, c, d in segments]
+        payload: dict[str, Any] = {
+            "session_id": session_id, "walls": w,
+            "height": float(height), "thickness": float(thickness), "elevation": float(elevation),
+        }
+        if usage: payload["usage"] = usage
+        if template_wall_dwg: payload["template_wall_dwg"] = template_wall_dwg
+        return self.call("bg_clone_walls", payload)
+
+    def bg_clone_walls(self, session_id: str, template_wall_dwg: str, segments: Sequence[tuple[float, float, float, float]],
+                       height: float = 3600.0, thickness: float = 240.0, elevation: float = 0.0) -> dict[str, Any]:
+        return self.bg_walls(session_id, segments, height=height, thickness=thickness, elevation=elevation, template_wall_dwg=template_wall_dwg)
+
+    def bg_set_view_3d(self, session_id: str, view: str = "sw", visual_style: str = "Conceptual") -> dict[str, Any]:
+        return self.call("bg_set_view_3d", {"session_id": session_id, "view": view, "visual_style": visual_style})
+
+    def bg_inspect(self, session_id: str, limit: int = 200) -> dict[str, Any]:
+        return self.call("bg_inspect", {"session_id": session_id, "limit": limit})
+
+    def bg_save(self, session_id: str, path: str, close_after: bool = False) -> dict[str, Any]:
+        return self.call("bg_save_drawing", {"session_id": session_id, "path": path, "close_after": close_after})
+
+    def bg_close(self, session_id: str) -> dict[str, Any]:
+        return self.call("bg_close_drawing", {"session_id": session_id})
+
+    # --- Mode 2: Hidden Background Tianzheng T30 Worker Process Control ---
+    def start_background_worker(self, port: int = 18925, wait_seconds: int = 45, hidden: bool = True) -> dict[str, Any]:
+        return self.call("start_background_worker", {"port": port, "wait_seconds": wait_seconds, "hidden": hidden})
+
+    def stop_background_worker(self) -> dict[str, Any]:
+        return self.call("stop_background_worker", {})
+
+    def background_worker_status(self) -> dict[str, Any]:
+        return self.call("background_worker_status", {})
+
+    def set_default_mode(self, mode: str = "background") -> dict[str, Any]:
+        return self.call("set_default_mode", {"mode": mode})
+
+    # --- Mode 3: Native GB/T A3 Vector PDF Blueprint Plotting (v0.5.0) ---
+    def prepare_plot_dwg(self, source_dwg: str, output_dwg: str, **kwargs: Any) -> dict[str, Any]:
+        payload: dict[str, Any] = {"source_dwg": source_dwg, "output_dwg": output_dwg}
+        payload.update(kwargs)
+        return self.call("prepare_plot_dwg", payload)
+
+    def plot_pdf(self, output_pdf: str, **kwargs: Any) -> dict[str, Any]:
+        payload: dict[str, Any] = {"output_pdf": output_pdf}
+        payload.update(kwargs)
+        return self.call("plot_pdf", payload)
+
+    def batch_plot_pdf(self, sheets: list[dict[str, Any]], **kwargs: Any) -> dict[str, Any]:
+        payload: dict[str, Any] = {"sheets": sheets}
+        payload.update(kwargs)
+        return self.call("batch_plot_pdf", payload)
+
+    def plot_booklet(self, sheets: list[dict[str, Any]], booklet_pdf: str, **kwargs: Any) -> dict[str, Any]:
+        """Batch-frame & plot all sheets via native AutoCAD PlotEngine, then merge into one multi-page PDF booklet."""
+        import os
+        import pymupdf
+
+        res = self.batch_plot_pdf(sheets, **kwargs)
+        out_doc = pymupdf.open()
+        merged_pages = 0
+        for item in res.get("results", []):
+            p = item.get("output_pdf", "")
+            if item.get("ok") and p and os.path.exists(p):
+                with pymupdf.open(p) as src:
+                    out_doc.insert_pdf(src)
+                    merged_pages += len(src)
+        if merged_pages > 0:
+            os.makedirs(os.path.dirname(os.path.abspath(booklet_pdf)), exist_ok=True)
+            out_doc.save(booklet_pdf, deflate=True, garbage=3)
+        out_doc.close()
+        res["booklet_pdf"] = booklet_pdf
+        res["merged_pages"] = merged_pages
+        return res
+
+
+def connect(base_url: str = DEFAULT_URL, background: bool = False, timeout: float = 60.0) -> TianzhengClient:
+    return TianzhengClient(base_url=base_url, timeout=timeout, background=background)
+
+
+def connect_background(timeout: float = 90.0) -> TianzhengClient:
+    """Connect directly to the hidden background Tianzheng T30 worker (auto-starting it via port 18924 if needed!)."""
+    fg = TianzhengClient(DEFAULT_URL, timeout=timeout, background=False)
+    st = fg.background_worker_status()
+    if not st.get("worker_running"):
+        fg.start_background_worker(wait_seconds=60, hidden=True)
+    return TianzhengClient(DEFAULT_BG_URL, timeout=timeout, background=False)

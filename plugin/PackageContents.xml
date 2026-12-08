@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ApplicationPackage SchemaVersion="1.0"
+                    AutodeskProduct="AutoCAD"
+                    ProductType="Application"
+                    Name="TianzhengNativeAI"
+                    AppVersion="0.5.1"
+                    Description="In-process native Tianzheng T30 / AutoCAD AI MCP Engine with Dual Background Modes & GB/T A3 PDF Plotter"
+                    Author="QianZe0628">
+  <CompanyDetails Name="TianzhengNativeAI" />
+  <RuntimeRequirements OS="Win64" Platform="AutoCAD*" SeriesMin="R23.0" SeriesMax="R25.0" />
+  <Components Description="AutoCAD 2019-2025 (.NET Framework 4.8)">
+    <RuntimeRequirements OS="Win64" Platform="AutoCAD*" SeriesMin="R23.0" SeriesMax="R25.0" />
+    <ComponentEntry AppName="TianzhengNativePlugin"
+                    Version="0.5.1"
+                    ModuleName="./Contents/Win64/TianzhengNativePlugin.dll"
+                    AppDescription="Native Tianzheng MCP Server v0.5.1 (Foreground + Side-DB + Hidden Background Worker + GB/T A3 PDF Plotter)"
+                    LoadOnAutoCADStartup="True">
+      <Commands GroupName="TZAI_CMDS">
+        <Command Local="TZAISTART" Global="TZAISTART" />
+        <Command Local="TZAISTOP" Global="TZAISTOP" />
+        <Command Local="TZAISTATUS" Global="TZAISTATUS" />
+        <Command Local="TZAIBGSTART" Global="TZAIBGSTART" />
+        <Command Local="TZAIBGSTOP" Global="TZAIBGSTOP" />
+        <Command Local="TZAIBGSHOW" Global="TZAIBGSHOW" />
+        <Command Local="TZAIBGHIDE" Global="TZAIBGHIDE" />
+        <Command Local="TZAIBGMODE" Global="TZAIBGMODE" />
+        <Command Local="TZAIPLOT" Global="TZAIPLOT" />
+        <Command Local="_TZAI_EXEC" Global="_TZAI_EXEC" />
+      </Commands>
+    </ComponentEntry>
+  </Components>
+</ApplicationPackage>

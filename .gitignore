@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+*.bak
+*.log
+*.tmp
+_core_tmp/
+qa_renders/
+pdf_sheets/
+plugin/bin/*.dll
+!plugin/assets/unit_wall.dwg
+.DS_Store
+Thumbs.db

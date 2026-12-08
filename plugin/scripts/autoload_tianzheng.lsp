@@ -1,0 +1,6 @@
+;; Optional AutoLISP fallback loader (prefer plugin/install_bundle.ps1 ApplicationPlugins autoloader)
+(defun c:TZAIConnect (/ dll)
+  (setq dll (strcat (getenv "APPDATA") "\\Autodesk\\ApplicationPlugins\\TianzhengNativeAI.bundle\\Contents\\Win64\\TianzhengNativePlugin.dll"))
+  (if (findfile dll) (command "_.NETLOAD" dll))
+  (princ)
+)
