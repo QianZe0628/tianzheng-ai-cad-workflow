@@ -1,26 +1,26 @@
-# Complete End-to-End Architectural CAD & BIM Automation Workflow
+# End-to-End Tianzheng T20-First Architectural CAD & BIM Workflow (v0.6.0)
 
-This workflow documents the full production pipeline from a reference blueprint PDF/image to cross-version `AC1027` 2D+3D `.dwg` sheets and a publication-grade GB/T 50001 A3 monochrome vector PDF booklet.
+This workflow documents the complete v0.6.0 production pipeline built on **Tianzheng T20 (`T20 V6–V10` + AutoCAD 2019–2024, `R23`/`R24`, `AC1027`)** as the primary baseline — achieving native upward compatibility with Tianzheng T30, zero unclosed walls, zero misaligned staircases, and publication-grade GB/T 50001 A3 monochrome vector PDFs.
 
 ---
 
-## Architecture Overview
+## Architecture Overview (v0.6.0 T20-First Single Source of Truth)
 
 ```mermaid
 flowchart TD
-    A["Reference Blueprint PDF / Spec"] --> B["1. High-DPI Crop Extraction (240 DPI via PyMuPDF)"]
-    B --> C["2. Exact Millimeter Grid & Elevation Spec (X/Y Axes + Z Levels)"]
-    C --> D["3. Watertight Boolean Wall Network (shapely.unary_union - openings)"]
-    D --> E["4A. 2D Architectural Sheet (ezdxf R2013: Closed Walls, True Arcs, CENTER Axes, FangSong TTF)"]
-    D --> F["4B. 3D ACIS Solid3d Builder (Same Wall Footprint: Piers + Sills + Lintels + Slabs + Roof)"]
-    E --> G["5. Headless accoreconsole.exe (~1.5s/sheet, Zero GUI)"]
-    F --> G
-    G --> H["Universal AC1027 2D+3D DWGs (T20+CAD2020 & T30+CAD2024 100% Identical)"]
-    G --> I["GB/T 50001 A3 Vector PDF Sheets (DWG To PDF.pc3 + monochrome.ctb)"]
-    G --> J["360-deg 6-Angle + Per-Floor 3D Hidden-Line QA Renders"]
-    I --> K["6. Merged Multi-Page A3 PDF Booklet (PyMuPDF)"]
-    J --> L["7. Visual QA Audit -> Polish & Re-Run"]
-    K --> L
+    A["Reference Blueprint PDF / Design Brief"] --> B["1. High-DPI Crop Extraction (240 DPI PyMuPDF)"]
+    B --> C["2. Unified BuildingIR (engine/building_ir.py)"]
+    C --> D{"3. Mathematical Validation + 30s Human Pre-Flight Checklist"}
+    D -- "Fix errors / confirm door swings & stair runs" --> C
+    D -- "PASS" --> E1["4A. PRIMARY: T20NativeCompiler (Tianzheng T20 Side-DB + TZAIGENPROTO Prototypes)"]
+    D -- "PASS" --> E2["4B. FALLBACK: UniversalFallbackCompiler (Shapely WallNetwork + Slab Stair Cutouts + accoreconsole.exe)"]
+    E1 --> F1["Native T20 AC1027 Floor DWGs + 楼层表_manifest.json (100% Native in T20 AND T30!)"]
+    E2 --> F2["Universal AC1027 2D+3D DWGs (Per-Floor ACIS Solid3d + 00_三维总装模型.dwg)"]
+    F1 --> G["5. GB/T 50001 A3 Vector PDF Booklet (PlotEngineApi TZAIPLOT / accoreconsole.exe)"]
+    F2 --> G
+    F1 --> H["6. T20 工程管理 -> 楼层表 (One-Click Native 3D / Elevations / Sections)"]
+    F2 --> I["7. Room-Level 1:1 Crop QA + 6-Angle 360-deg 3D QA"]
+    G --> I
 ```
 
 ---
@@ -28,43 +28,54 @@ flowchart TD
 ## Stage-by-Stage Execution Guide
 
 ### Stage 1: Precision Dimension & Topology Extraction
-1. Rasterize every page of the reference blueprint PDF at **240 DPI** and crop each view individually (`1F`, `2F`, `3F`, `Roof`, `Elevation`, `Sections`).
-2. Record **exact millimeter coordinates** for every grid axis (`X["1"]..X["8"]`, `Y["A"]..Y["H"]`) and every elevation datum (`-0.050`, `±0.000`, `0.300`, `3.600`, `6.800`, `9.900`, `11.700`, `12.200`, `16.900`).
-3. Verify all opening spans sum exactly to bay widths (`left_jamb + window_width + pier + right_jamb == axis_span`).
+1. Rasterize every page of the reference blueprint PDF at **240 DPI** and crop individual views (`1F`, `2F`, `3F`, `Roof`, `Elevations`, `Sections`).
+2. Extract **exact millimeter coordinates** for every grid axis (`grid_x`, `grid_y`) and elevation datum (`z_base`, `height`).
+3. Inspect zoomed room crops to lock down column locations, door hinge corners + swing directions (`N`/`S`/`E`/`W`), and staircase `up_flight_side` + `up_direction` across every floor.
 
-### Stage 2: Watertight Boolean Wall Modeling (`engine/arch_engine.py`)
-1. Define each floor's exterior perimeter as ONE continuous closed polyline via `WallNetwork.add_loop(..., closed=True)` (`join_style=2` exact miter — eliminates diagonal V-notches on octagonal turrets and bay walls).
-2. Add continuous interior partitions terminating on exact centerlines via `WallNetwork.add_wall(...)` (`unary_union` welds every L-corner, T-junction, and X-crossing with zero seam lines).
-3. Register every window, bay window, door, and archway via `WallNetwork.add_opening(..., sill_h, head_h)`.
-4. Call `solved = wn.solve()` once -> produces:
-   - `solved["piers"]`: 100% closed, simplified wall boundary loops for BOTH 2D plans (`0.35mm` `LWPOLYLINE`) and 3D full-height extrusions.
-   - `solved["sills_3d"]` & `solved["lintels_3d"]`: exact wall intersection polygons below window sills and above door/window heads so 3D walls remain flush and watertight.
+### Stage 2: Build & Validate Unified `BuildingIR` (`engine/building_ir.py`)
+Construct a single `BuildingIR` object representing all floors, wall loops, interior walls, openings, columns, stairwells, balconies, and roof:
+1. Run `report = ir.validate()` to automatically enforce:
+   - **Closed exterior wall loops**: every `WallLoop(closed=True)` is non-degenerate and closed.
+   - **Interior wall connectivity**: every `WallSegment` endpoint snaps onto another wall (catches dangling stubs before drawing!).
+   - **Opening containment**: every door/window lies on a host wall with valid `0 <= sill_h < head_h <= floor.height`.
+   - **Column deduplication**: catches duplicate/overlapping columns within `< 150mm`.
+   - **Vertical elevation & stairwell alignment**: verifies `floor[i+1].z_base == floor[i].z_base + floor[i].height`, checks that every `has_up=True` stairwell aligns with a `has_down=True` shaft on the floor above (IoU >= 0.75), and prevents top-floor stairs from extruding into the roof.
+2. Print `ir.render_preflight_checklist()` — a 30-second Chinese engineering table confirming floor elevations, column counts, door swing directions, and stair directions before emitting CAD.
 
-### Stage 3: Dual 2D+3D Compilation in Headless `accoreconsole.exe`
-For every floor (`01`..`03`) and roof (`04`):
-1. Build the crisp 2D sheet (`ArchSheet2D`): closed walls, 4-line windows, mitered bay windows, true geometric `ARC` doors with 42mm leaves, solid columns, staircases, sanitary/kitchen fixtures, `CENTER` dash-dot axes, 45° oblique-tick dimensions, section cut symbols, and `simfang.ttf` (`FangSong`) labels.
-2. Build the matching floor 3D model (`ArchModel3D`): extrude `piers`, `sills_3d`, `lintels_3d`, slabs, columns, balustrades, stairs, and thick sloped roof prisms (`sloped_slab_prism` — top + bottom + side fascias so underside views never look paper-thin).
-3. Run `sh.export_dwg_and_pdf(..., model_3d=m, verify_3d_pdf=...)`:
-   - Embeds all 3D ACIS `Solid3d` & `3DFACE` geometry into the unframed drawing and saves **`AC1027` (`_SAVEAS 2013`)** so **Tianzheng T20 + AutoCAD 2020** and **Tianzheng T30 + AutoCAD 2024** open the exact same 2D+3D geometry.
-   - Wraps a clean 2D-only framed copy with the **GB/T 50001 A3 Landscape Frame** (`内图框` + `会签栏` + `标题栏`) and plots via `DWG To PDF.pc3` + `monochrome.ctb`.
+### Stage 3A (Primary): Native Tianzheng T20 Compilation (`T20NativeCompiler`)
+1. **Install dual-ABI autoloader bundle** (supports AutoCAD 2019–2020 `R23` AND AutoCAD 2021–2024 `R24`):
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File plugin\install_bundle.ps1 -Target All
+   ```
+2. **One-time prototype extraction in Tianzheng T20**:
+   Open any T20 drawing containing representative wall/opening/column/stair/balcony/slab/roof objects and run **`TZAIGENPROTO`** (or `client.extract_prototypes()`). This populates `<dllDir>\prototypes\unit_*.dwg` in native T20 `AC1027` format.
+3. **Compile `BuildingIR` off-screen (`<50ms/floor`, zero UI touch)**:
+   ```python
+   import pytianzheng as tz
+   from engine import T20NativeCompiler
 
-### Stage 4: Optional Native Tianzheng T30 Plugin Workflow (`plugin/`)
-When you need live in-process Tianzheng `TDbWall` / `IComWall` manipulation inside a running Tianzheng T30 instance:
-1. Run `powershell -File plugin/install_bundle.ps1` to install `TianzhengNativeAI.bundle` into `%APPDATA%\Autodesk\ApplicationPlugins\`.
-2. Launch Tianzheng T30; the embedded HTTP MCP server starts automatically on `http://127.0.0.1:18924/mcp`.
-3. Choose execution mode:
-   - **Side-DB Off-Screen (`bg_new`, `bg_walls`, `bg_draw`, `bg_save`)**: builds real `TDbWall` + 3D solids in off-screen memory in `<50ms` with zero UI touch.
-   - **Hidden Background Worker (`TZAIBGSTART` / `background=true`)**: proxies full native commands to a cloaked background Tianzheng process.
-   - **One-Click PDF Plot (`TZAIPLOT` or `batch_plot_pdf`)**: frames and plots active or batch `.dwg` files via AutoCAD's native .NET `PlotEngine`.
-4. **If native `TDbWall` must be opened in Tianzheng T20 (`Ctrl+1` shows 天正墙体)**: open the T30 DWG in Tianzheng T30 -> **文件布图 → 图形导出 (`TSaveAs`) → select `T20V6 / T20V8` format**.
+   client = tz.connect_t20()  # Detects T20 (or upward-compatible T30)
+   compiler = T20NativeCompiler(client, strategy="side_db", dwg_version="AC1027")
+   result = compiler.compile_project(ir, out_dir="outputs/t20_native", plot_pdf=True)
+   ```
+   - Produces native T20 `AC1027` DWGs (`01_一层平面图.dwg`, `02_二层平面图.dwg`, ...) that open **100% natively in both Tianzheng T20 AND Tianzheng T30**!
+   - Writes `楼层表_manifest.json` so Tianzheng T20's **工程管理 → 楼层表** can natively assemble the 3D building, elevations, and sections with zero drift!
 
-### Stage 5: Mandatory Visual Quality Gate
+### Stage 3B (Headless Fallback): Universal `AC1027` 2D+3D Compilation (`UniversalFallbackCompiler`)
+When running on a headless machine without a live Tianzheng session — or when universal pure-AutoCAD 2D+3D fidelity is required:
+```python
+from engine import UniversalFallbackCompiler
+
+res = UniversalFallbackCompiler().compile_project(ir, out_dir="outputs/universal_ac1027", build_pdf=True)
+```
+- Solves 100% watertight boolean walls (`WallNetwork`), automatically cuts stairwell shafts out of upper floor slabs via `floor.slab_with_stair_cutouts()`, embeds per-floor 3D ACIS `Solid3d` walls/slabs/columns/stairs inside every single floor DWG, builds `00_三维总装模型.dwg`, and plots the merged GB/T 50001 A3 monochrome vector PDF booklet via headless `accoreconsole.exe`.
+
+### Stage 4: Mandatory Room-Level Crop QA + 360° 3D Quality Gate
 Before delivering any drawing set:
-1. Render **every PDF page** at 150–180 DPI via `pymupdf` and inspect visually for:
+1. Render **every PDF page** at 180 DPI via `pymupdf` AND inspect zoomed **room/stairwell/entry crops** for:
    - Zero unclosed wall corners or T-joint seams
-   - Zero text/dimension overlaps or missing Chinese glyphs
-   - Zero overlap between drawing content and bottom-right `标题栏`
-2. Render **all 6 real AutoCAD 3D angles** (`SW`, `SE`, `NE`, `NW`, `South`, `West`) plus each individual floor cutaway (`01_3d`..`04_3d`) and inspect visually for:
-   - Zero floating floor slabs or cantilevered overhangs
-   - Zero disconnected columns/beams or protruding roof ridge triangles
-   - Complete alignment with the 2D plans, elevations, and sections
+   - Exact column count & placement
+   - Exact door hinge & swing arc direction
+   - Exact 1F -> 2F -> 3F staircase run direction & stairwell cutouts
+   - Zero text/dimension overlaps, zero `???` tofu glyphs, zero `标题栏` collisions
+2. Render **all 6 real AutoCAD 3D angles** (`SW`, `SE`, `NE`, `NW`, `South`, `West`) plus each individual floor cutaway (`01_3d`..`04_3d`) to verify zero floating slabs, zero sealed stairwells, and complete 2D↔3D alignment.

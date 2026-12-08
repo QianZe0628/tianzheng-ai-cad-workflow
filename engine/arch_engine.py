@@ -37,12 +37,15 @@ def find_accoreconsole() -> str:
     if env_p and os.path.exists(env_p):
         return env_p
     for p in [
-        r"C:\Program Files\Autodesk\AutoCAD 2025\accoreconsole.exe",
+        # Tianzheng T20 primary baseline (AutoCAD 2020 / 2019)
+        r"C:\Program Files\Autodesk\AutoCAD 2020\accoreconsole.exe",
+        r"C:\Program Files\Autodesk\AutoCAD 2019\accoreconsole.exe",
+        r"D:\cad\AutoCAD 2020\accoreconsole.exe",
+        # Upward compatible R24 (T20 V8-V10 & T30)
         r"C:\Program Files\Autodesk\AutoCAD 2024\accoreconsole.exe",
         r"C:\Program Files\Autodesk\AutoCAD 2023\accoreconsole.exe",
         r"C:\Program Files\Autodesk\AutoCAD 2022\accoreconsole.exe",
         r"C:\Program Files\Autodesk\AutoCAD 2021\accoreconsole.exe",
-        r"C:\Program Files\Autodesk\AutoCAD 2020\accoreconsole.exe",
         r"D:\cad\AutoCAD 2024\accoreconsole.exe",
         r"D:\AutoCAD 2024\accoreconsole.exe",
     ]:
@@ -55,13 +58,20 @@ def find_seed_dwt() -> str:
     env_p = os.environ.get("AUTOCAD_SEED_DWT", "")
     if env_p and os.path.exists(env_p):
         return env_p
-    for p in [
+    # T20-First template discovery, then T30 / pure AutoCAD fallback
+    candidates = []
+    for drive in ("C", "D"):
+        for ver in ("V10", "V9", "V8", "V7", "V6"):
+            for sysdir in ("sys24x64", "sys23x64"):
+                candidates.append(rf"{drive}:\Tangent\TArchT20{ver}\{sysdir}\ACAD.DWT")
+    candidates.extend([
+        r"C:\Tangent\TArch30V1\sys24x64\ACAD.DWT",
         r"D:\tianzheng\sys24x64\ACAD.DWT",
-        r"C:\Tangent\TArchT20V9\sys24x64\ACAD.DWT",
+        r"C:\Program Files\Autodesk\AutoCAD 2020\UserDataCache\zh-cn\Template\acadiso.dwt",
         r"C:\Program Files\Autodesk\AutoCAD 2024\UserDataCache\zh-cn\Template\acadiso.dwt",
         r"C:\Program Files\Autodesk\AutoCAD 2024\UserDataCache\en-us\Template\acadiso.dwt",
-        r"C:\Program Files\Autodesk\AutoCAD 2020\UserDataCache\zh-cn\Template\acadiso.dwt",
-    ]:
+    ])
+    for p in candidates:
         if os.path.exists(p):
             return p
     return "acadiso.dwt"

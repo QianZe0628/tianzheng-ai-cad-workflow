@@ -7,6 +7,21 @@ from .arch_engine import (
     merge_pdfs,
     render_pdf_to_pngs,
 )
+from .building_ir import (
+    BalconySpec,
+    BuildingIR,
+    ColumnSpec,
+    FloorSpec,
+    OpeningSpec,
+    RoofSpec,
+    RoomSpec,
+    StairwellSpec,
+    ValidationReport,
+    WallLoop,
+    WallSegment,
+    sample_t20_villa_ir,
+)
+from .t20_compiler import T20NativeCompiler, UniversalFallbackCompiler
 
 __all__ = [
     "ArchModel3D",
@@ -16,4 +31,18 @@ __all__ = [
     "find_seed_dwt",
     "merge_pdfs",
     "render_pdf_to_pngs",
+    "BalconySpec",
+    "BuildingIR",
+    "ColumnSpec",
+    "FloorSpec",
+    "OpeningSpec",
+    "RoofSpec",
+    "RoomSpec",
+    "StairwellSpec",
+    "ValidationReport",
+    "WallLoop",
+    "WallSegment",
+    "sample_t20_villa_ir",
+    "T20NativeCompiler",
+    "UniversalFallbackCompiler",
 ]

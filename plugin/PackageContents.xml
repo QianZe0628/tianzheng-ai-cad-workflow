@@ -3,22 +3,49 @@
                     AutodeskProduct="AutoCAD"
                     ProductType="Application"
                     Name="TianzhengNativeAI"
-                    AppVersion="0.5.1"
-                    Description="In-process native Tianzheng T30 / AutoCAD AI MCP Engine with Dual Background Modes & GB/T A3 PDF Plotter"
+                    AppVersion="0.6.0"
+                    Description="In-process native Tianzheng T20 (R23/R24) &amp; T30 / AutoCAD AI MCP Engine with Prototype Cloner, Dual Background Modes &amp; GB/T A3 PDF Plotter"
                     Author="QianZe0628">
   <CompanyDetails Name="TianzhengNativeAI" />
-  <RuntimeRequirements OS="Win64" Platform="AutoCAD*" SeriesMin="R23.0" SeriesMax="R25.0" />
-  <Components Description="AutoCAD 2019-2025 (.NET Framework 4.8)">
-    <RuntimeRequirements OS="Win64" Platform="AutoCAD*" SeriesMin="R23.0" SeriesMax="R25.0" />
-    <ComponentEntry AppName="TianzhengNativePlugin"
-                    Version="0.5.1"
-                    ModuleName="./Contents/Win64/TianzhengNativePlugin.dll"
-                    AppDescription="Native Tianzheng MCP Server v0.5.1 (Foreground + Side-DB + Hidden Background Worker + GB/T A3 PDF Plotter)"
+  <RuntimeRequirements OS="Win64" Platform="AutoCAD*" SeriesMin="R23.0" SeriesMax="R24.3" />
+
+  <!-- Primary Baseline: Tianzheng T20 + AutoCAD 2019-2020 (R23.0-R23.1, .NET Framework 4.8) -->
+  <Components Description="Tianzheng T20 + AutoCAD 2019-2020 (R23, Primary Baseline)">
+    <RuntimeRequirements OS="Win64" Platform="AutoCAD*" SeriesMin="R23.0" SeriesMax="R23.1" />
+    <ComponentEntry AppName="TianzhengNativePlugin_R23"
+                    Version="0.6.0"
+                    ModuleName="./Contents/Win64_R23/TianzhengNativePlugin.dll"
+                    AppDescription="Native Tianzheng T20 MCP Server v0.6.0 (R23: Foreground + Side-DB + Prototype Cloner + Background Worker + GB/T A3 PDF Plotter)"
                     LoadOnAutoCADStartup="True">
-      <Commands GroupName="TZAI_CMDS">
+      <Commands GroupName="TZAI_CMDS_R23">
         <Command Local="TZAISTART" Global="TZAISTART" />
         <Command Local="TZAISTOP" Global="TZAISTOP" />
         <Command Local="TZAISTATUS" Global="TZAISTATUS" />
+        <Command Local="TZAIGENPROTO" Global="TZAIGENPROTO" />
+        <Command Local="TZAIBGSTART" Global="TZAIBGSTART" />
+        <Command Local="TZAIBGSTOP" Global="TZAIBGSTOP" />
+        <Command Local="TZAIBGSHOW" Global="TZAIBGSHOW" />
+        <Command Local="TZAIBGHIDE" Global="TZAIBGHIDE" />
+        <Command Local="TZAIBGMODE" Global="TZAIBGMODE" />
+        <Command Local="TZAIPLOT" Global="TZAIPLOT" />
+        <Command Local="_TZAI_EXEC" Global="_TZAI_EXEC" />
+      </Commands>
+    </ComponentEntry>
+  </Components>
+
+  <!-- Upward Compatibility: Tianzheng T20 V8-V10 & T30 + AutoCAD 2021-2024 (R24.0-R24.3, .NET Framework 4.8) -->
+  <Components Description="Tianzheng T20 V8-V10 &amp; T30 + AutoCAD 2021-2024 (R24, Upward Compatible)">
+    <RuntimeRequirements OS="Win64" Platform="AutoCAD*" SeriesMin="R24.0" SeriesMax="R24.3" />
+    <ComponentEntry AppName="TianzhengNativePlugin_R24"
+                    Version="0.6.0"
+                    ModuleName="./Contents/Win64_R24/TianzhengNativePlugin.dll"
+                    AppDescription="Native Tianzheng T20/T30 MCP Server v0.6.0 (R24: Foreground + Side-DB + Prototype Cloner + Background Worker + GB/T A3 PDF Plotter)"
+                    LoadOnAutoCADStartup="True">
+      <Commands GroupName="TZAI_CMDS_R24">
+        <Command Local="TZAISTART" Global="TZAISTART" />
+        <Command Local="TZAISTOP" Global="TZAISTOP" />
+        <Command Local="TZAISTATUS" Global="TZAISTATUS" />
+        <Command Local="TZAIGENPROTO" Global="TZAIGENPROTO" />
         <Command Local="TZAIBGSTART" Global="TZAIBGSTART" />
         <Command Local="TZAIBGSTOP" Global="TZAIBGSTOP" />
         <Command Local="TZAIBGSHOW" Global="TZAIBGSHOW" />

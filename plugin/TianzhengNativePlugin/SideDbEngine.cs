@@ -637,6 +637,187 @@ namespace TianzhengNativePlugin
         }
 
         // =========================================================================
+        // 3B. GENERIC OFF-SCREEN TIANZHENG T20/T30 PROTOTYPE CLONER
+        //     Supports TDbColumn, TDbOpening, TDbRectStair, TDbBalcony, TDbSlab, TDbSlopeRoof!
+        // =========================================================================
+        public static Dictionary<string, object> CloneObjectsFromPrototype(Dictionary<string, object> args)
+        {
+            SideSession sess = GetSession(args);
+            string kind = JsonHelper.GetString(args, "kind", "").Trim().ToLowerInvariant();
+            string protoDwg = JsonHelper.GetString(args, "prototype_dwg", "");
+            string filterClass = JsonHelper.GetString(args, "filter_class", "");
+            var instances = JsonHelper.GetList(args, "instances");
+
+            if (string.IsNullOrWhiteSpace(protoDwg) && !string.IsNullOrWhiteSpace(kind))
+            {
+                string dllDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) ?? "";
+                string[] candidates = new[]
+                {
+                    Path.Combine(dllDir, "prototypes", "unit_" + kind + ".dwg"),
+                    Path.Combine(dllDir, "unit_" + kind + ".dwg")
+                };
+                foreach (string c in candidates)
+                {
+                    if (File.Exists(c)) { protoDwg = c; break; }
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(protoDwg) || !File.Exists(protoDwg))
+                throw new ArgumentException("prototype_dwg not found (run TZAIGENPROTO in T20/T30 to generate prototypes\\unit_<kind>.dwg): " + protoDwg);
+            if (instances.Count == 0)
+                throw new ArgumentException("instances array is required: [{x, y, z, rotation_deg, properties:{...}}, ...]");
+
+            return (Dictionary<string, object>)CadDispatcher.InvokeOnIdle(() =>
+            {
+                Database prevDb = HostApplicationServices.WorkingDatabase;
+                Database dstDb = sess.Db;
+                int created = 0;
+                var notes = new List<string>();
+
+                try
+                {
+                    HostApplicationServices.WorkingDatabase = dstDb;
+                    using (var srcDb = new Database(false, true))
+                    {
+                        srcDb.ReadDwgFile(protoDwg, FileOpenMode.OpenForReadAndAllShare, true, "");
+                        srcDb.CloseInput(true);
+
+                        ObjectId protoId = ObjectId.Null;
+                        Point3d protoOrigin = Point3d.Origin;
+                        using (Transaction trSrc = srcDb.TransactionManager.StartTransaction())
+                        {
+                            BlockTable bt = (BlockTable)trSrc.GetObject(srcDb.BlockTableId, OpenMode.ForRead);
+                            BlockTableRecord ms = (BlockTableRecord)trSrc.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForRead);
+                            foreach (ObjectId id in ms)
+                            {
+                                if (id.IsErased) continue;
+                                Entity ent = trSrc.GetObject(id, OpenMode.ForRead) as Entity;
+                                if (ent == null) continue;
+                                string cls = ent.GetRXClass().Name;
+                                if (!string.IsNullOrWhiteSpace(filterClass) &&
+                                    cls.IndexOf(filterClass, StringComparison.OrdinalIgnoreCase) < 0)
+                                    continue;
+                                if (string.IsNullOrWhiteSpace(filterClass) &&
+                                    !cls.StartsWith("TDb", StringComparison.OrdinalIgnoreCase))
+                                    continue;
+                                protoId = id;
+                                try
+                                {
+                                    Extents3d ext = ent.GeometricExtents;
+                                    protoOrigin = new Point3d(
+                                        (ext.MinPoint.X + ext.MaxPoint.X) / 2.0,
+                                        (ext.MinPoint.Y + ext.MaxPoint.Y) / 2.0,
+                                        ext.MinPoint.Z);
+                                }
+                                catch { }
+                                break;
+                            }
+                            trSrc.Commit();
+                        }
+
+                        if (protoId.IsNull)
+                            throw new InvalidOperationException("No matching Tianzheng entity found inside prototype_dwg: " + protoDwg);
+
+                        ObjectId dstMsId;
+                        using (Transaction tr = dstDb.TransactionManager.StartTransaction())
+                        {
+                            BlockTable bt = (BlockTable)tr.GetObject(dstDb.BlockTableId, OpenMode.ForRead);
+                            dstMsId = bt[BlockTableRecord.ModelSpace];
+                            tr.Commit();
+                        }
+
+                        foreach (object obj in instances)
+                        {
+                            var d = obj as Dictionary<string, object>;
+                            if (d == null) continue;
+                            double tx = JsonHelper.GetDouble(d, "x", 0);
+                            double ty = JsonHelper.GetDouble(d, "y", 0);
+                            double tz = JsonHelper.GetDouble(d, "z", 0);
+                            double rotDeg = JsonHelper.GetDouble(d, "rotation_deg", 0);
+                            var props = JsonHelper.GetDict(d, "properties");
+
+                            var ids = new ObjectIdCollection { protoId };
+                            var mapping = new IdMapping();
+                            srcDb.WblockCloneObjects(ids, dstMsId, mapping, DuplicateRecordCloning.Ignore, false);
+                            if (!mapping.Contains(protoId))
+                            {
+                                notes.Add("WblockCloneObjects failed for prototype.");
+                                continue;
+                            }
+                            ObjectId newId = mapping[protoId].Value;
+
+                            using (Transaction tr = dstDb.TransactionManager.StartTransaction())
+                            {
+                                Entity ent = tr.GetObject(newId, OpenMode.ForWrite) as Entity;
+                                if (ent != null)
+                                {
+                                    // Apply COM properties first (Width/Height/StairHeight/StepNum/Diameter/etc.)
+                                    if (props.Count > 0)
+                                    {
+                                        try
+                                        {
+                                            object comObj = ent.AcadObject;
+                                            if (comObj != null)
+                                            {
+                                                foreach (var kv in props)
+                                                {
+                                                    try
+                                                    {
+                                                        comObj.GetType().InvokeMember(kv.Key, BindingFlags.SetProperty, null, comObj, new[] { kv.Value });
+                                                    }
+                                                    catch
+                                                    {
+                                                        try
+                                                        {
+                                                            double dv = Convert.ToDouble(kv.Value);
+                                                            comObj.GetType().InvokeMember(kv.Key, BindingFlags.SetProperty, null, comObj, new object[] { dv });
+                                                        }
+                                                        catch (Exception pex)
+                                                        {
+                                                            if (notes.Count < 8) notes.Add(kv.Key + ": " + pex.Message);
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        catch (Exception cex)
+                                        {
+                                            if (notes.Count < 8) notes.Add("COM: " + cex.Message);
+                                        }
+                                    }
+
+                                    // Translate from prototype origin -> target (tx, ty, tz) and rotate around Z
+                                    ent.TransformBy(Matrix3d.Displacement(new Point3d(tx, ty, tz) - protoOrigin));
+                                    if (Math.Abs(rotDeg) > 1e-3)
+                                    {
+                                        ent.TransformBy(Matrix3d.Rotation(rotDeg * Math.PI / 180.0, Vector3d.ZAxis, new Point3d(tx, ty, tz)));
+                                    }
+                                    created++;
+                                }
+                                tr.Commit();
+                            }
+                        }
+                    }
+                }
+                finally
+                {
+                    if (prevDb != null && !prevDb.IsDisposed)
+                        HostApplicationServices.WorkingDatabase = prevDb;
+                }
+
+                return new Dictionary<string, object>
+                {
+                    { "ok", created > 0 },
+                    { "session_id", sess.Id },
+                    { "kind", kind },
+                    { "prototype_dwg", protoDwg },
+                    { "created_objects", created },
+                    { "notes", notes }
+                };
+            }, 30000);
+        }
+
+        // =========================================================================
         // 4. SET 3D VIEW & VISUAL STYLE DIRECTLY IN OFF-SCREEN DATABASE
         // =========================================================================
         public static Dictionary<string, object> SetView3D(Dictionary<string, object> args)
@@ -793,8 +974,14 @@ namespace TianzhengNativePlugin
             SideSession sess = GetSession(args);
             string path = JsonHelper.GetString(args, "path", "");
             bool closeAfter = JsonHelper.GetBool(args, "close_after", false);
+            string dwgVerStr = JsonHelper.GetString(args, "dwg_version", "AC1027");
             if (string.IsNullOrWhiteSpace(path))
                 throw new ArgumentException("path is required.");
+
+            DwgVersion saveVer = DwgVersion.AC1027; // AutoCAD 2013-2024 & Tianzheng T20/T30 compatible!
+            if (string.Equals(dwgVerStr, "current", StringComparison.OrdinalIgnoreCase)) saveVer = DwgVersion.Current;
+            else if (string.Equals(dwgVerStr, "AC1032", StringComparison.OrdinalIgnoreCase)) saveVer = DwgVersion.AC1032;
+            else if (string.Equals(dwgVerStr, "AC1024", StringComparison.OrdinalIgnoreCase)) saveVer = DwgVersion.AC1024;
 
             return (Dictionary<string, object>)CadDispatcher.InvokeOnIdle(() =>
             {
@@ -805,7 +992,7 @@ namespace TianzhengNativePlugin
                     if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
                         Directory.CreateDirectory(dir);
                     HostApplicationServices.WorkingDatabase = sess.Db;
-                    sess.Db.SaveAs(path, DwgVersion.Current);
+                    sess.Db.SaveAs(path, saveVer);
                     sess.LastSavedPath = path;
                     if (closeAfter)
                     {

@@ -117,7 +117,19 @@ namespace TianzhengNativePlugin
             }
         }
 
-        /// <summary>Builds exact acad.exe + Tianzheng T30 profile/loader args from our own running process!</summary>
+        public static string DetectTianzhengEdition()
+        {
+            try
+            {
+                string prof = Convert.ToString(Application.GetSystemVariable("CPROFILE") ?? "");
+                if (prof.IndexOf("T20", StringComparison.OrdinalIgnoreCase) >= 0) return "T20 (" + prof + ")";
+                if (prof.IndexOf("30", StringComparison.OrdinalIgnoreCase) >= 0) return "T30 (" + prof + ")";
+                return string.IsNullOrWhiteSpace(prof) ? "AutoCAD" : prof;
+            }
+            catch { return "AutoCAD"; }
+        }
+
+        /// <summary>Builds exact acad.exe + Tianzheng T20/T30 profile/loader args from our own running process!</summary>
         private static string BuildCloneArguments()
         {
             string[] argv = Environment.GetCommandLineArgs();
@@ -141,7 +153,6 @@ namespace TianzhengNativePlugin
                     }
                     continue;
                 }
-                // Skip bare .dwg file paths so the background worker starts with a clean empty drawing
                 if (low.EndsWith(".dwg") || low.EndsWith(".dxf")) continue;
                 kept.Add(QuoteArg(a));
             }
@@ -149,8 +160,16 @@ namespace TianzhengNativePlugin
             if (!hasNoLogo) kept.Add("/nologo");
             if (!hasProfile)
             {
-                kept.Add("/p");
-                kept.Add("\"TArch30V1\"");
+                string prof = Environment.GetEnvironmentVariable("TZAI_PROFILE");
+                if (string.IsNullOrWhiteSpace(prof))
+                {
+                    try { prof = Convert.ToString(Application.GetSystemVariable("CPROFILE") ?? ""); } catch { }
+                }
+                if (!string.IsNullOrWhiteSpace(prof))
+                {
+                    kept.Add("/p");
+                    kept.Add(QuoteArg(prof));
+                }
             }
             return string.Join(" ", kept.ToArray());
         }

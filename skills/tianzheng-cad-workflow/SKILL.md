@@ -1,89 +1,93 @@
 ---
 name: tianzheng-cad-workflow
-description: Use when generating, editing, troubleshooting, or plotting AutoCAD or Tianzheng (T20/T30) architectural CAD drawings (2D floor plans, elevations, sections, 3D BIM models, or GB/T 50001 A3 monochrome vector PDFs), or when resolving unclosed wall corners, T20/T30 version mismatches, font tofu glyphs, or GUI-blocking CAD automation.
+description: Use when generating, editing, troubleshooting, or plotting Tianzheng T20/T30 or AutoCAD architectural CAD drawings (2D floor plans, elevations, sections, 3D BIM models, or GB/T 50001 A3 monochrome vector PDFs), or when resolving unclosed wall corners, staircase floor mismatches, T20/T30 version incompatibilities, font tofu glyphs, or GUI-blocking CAD automation.
 ---
 
-# Tianzheng & AutoCAD Architectural CAD Workflow
+# Tianzheng T20-First Architectural CAD Workflow (v0.6.0)
 
 ## Overview
 
-Generate watertight, cross-version-compatible (`AC1027`) 2D/3D architectural CAD drawings and publication-grade GB/T 50001 A3 vector PDF blueprints without disturbing the user's live CAD GUI. Combine exact 2D boolean wall geometry (`shapely`) with headless AutoCAD Core Console (`accoreconsole.exe`) or the in-process `TianzhengNativePlugin` MCP server.
+Author architectural CAD drawings with **Tianzheng T20 (`T20 V6–V10` + AutoCAD 2019–2024, `R23`/`R24`, `AC1027`)** as the primary baseline so every native object (`TDbWall`, `TDbOpening`, `TDbColumn`, `TDbStair`) opens 100% natively in **both Tianzheng T20 AND Tianzheng T30** (strict upward compatibility, zero T30-to-T20 proxy degradation).
+
+Drive all floor plans, 3D solids, elevations, and sections from **one validated `BuildingIR`** (`engine/building_ir.py`) compiled either into live native Tianzheng T20 (`T20NativeCompiler` + `TZAIGENPROTO` prototype cloning) or into headless universal `AC1027` 2D+3D DWGs (`UniversalFallbackCompiler` + `accoreconsole.exe`), followed by room-level visual QA and GB/T 50001 A3 monochrome vector PDF plotting.
 
 ## When to Use
 
-- Converting architectural PDFs, exam sheets, or design briefs into multi-sheet `.dwg` sets (floor plans, roof plans, elevations, sections, 3D models).
-- Fixing broken/unclosed wall corners, diagonal V-notches, floating 3D slabs, or overlapping dimensions.
-- Solving **Tianzheng T30 ↔ T20 / AutoCAD 2020** compatibility where T30 custom objects degrade to 2D proxies in T20.
-- Exporting crisp monochrome black-on-white GB/T A3 vector PDF booklets with standard `内图框`, left `会签栏`, and bottom-right `标题栏`.
-- Running background CAD generation while the user works undisturbed in their foreground AutoCAD/Tianzheng GUI.
+- Converting reference blueprints, PDFs, or briefs into multi-floor `.dwg` suites (plans, roof, elevations, sections, 3D models) targeting **Tianzheng T20** (and upward-compatible **T30**).
+- Eliminating unclosed wall corners, diagonal V-notches, extra/duplicate columns, wrong door swing directions, or mismatched 2F/3F staircases.
+- Exporting publication-grade GB/T 50001 A3 monochrome vector PDF booklets (`内图框` + left `会签栏` + bottom-right `标题栏`).
+- Running off-screen background CAD generation while the user works undisturbed in their foreground Tianzheng/AutoCAD GUI.
 
-**Do NOT use** for mechanical/STEP part CAD (use `cad`/`freecad` skills instead) or PCB layout.
+**Do NOT use** for mechanical STEP/parametric parts (use `cad`) or PCB layout.
 
-## Engine Selection Decision Matrix
+## Primary Engine Selection Matrix (T20-First)
 
-| Goal | Recommended Engine | Output Format | GUI Touch |
+| Target & Environment | Recommended Engine | Output & Compatibility | GUI Touch |
 |---|---|---|---|
-| **Cross-version 2D+3D DWG (T20+CAD2020 & T30+CAD2024 100% identical)** | `engine/arch_engine.py` + `accoreconsole.exe` | Native `AC1027` DWG (`LWPOLYLINE` + `ARC` + ACIS `Solid3d` + `3DFACE`) | Zero (headless, ~1.5s/sheet) |
-| **GB/T 50001 A3 Monochrome Vector PDF Booklet** | `accoreconsole.exe` (`DWG To PDF.pc3` + `monochrome.ctb`) or `PlotEngineApi` (`TZAIPLOT`) | Vector A3 PDF (`420×297mm`) | Zero |
-| **Editable Tianzheng T30 Native BIM (`TDbWall` `Ctrl+1` props)** | `TianzhengNativePlugin` (`bg_clone_walls` Side-DB or `batch_create_walls`) | T30 `TDbWall` DWG (`T30V1` schema; downgrade via T30 `TSaveAs -> T20V6/V8` if T20 `TDbWall` required) | Zero (`SideDbEngine` / `BackgroundWorker`) |
+| **Tianzheng T20 (`R23` CAD2020 or `R24` CAD2021–2024) Installed — Native Editable BIM** | `BuildingIR` -> `T20NativeCompiler` (`SideDbEngine` + `TZAIGENPROTO` prototypes or `BackgroundWorker`) | Native T20 `TDbWall`/`TDbOpening`/`TDbColumn`/`TDbStair` (`AC1027`), 100% native in **T20 AND T30**, ready for T20 `工程管理 -> 楼层表` | Zero (`bg_*` Side-DB <50ms, or hidden worker port 18925) |
+| **Headless / Cross-Platform / No Live T20 Session — Universal 2D+3D** | `BuildingIR` -> `UniversalFallbackCompiler` (`engine/arch_engine.py` + `accoreconsole.exe`) | Universal `AC1027` DWG (`LWPOLYLINE` + `ARC` + per-floor ACIS `Solid3d` with automatic stairwell slab cutouts), 100% identical in **T20, T30 & pure AutoCAD** | Zero (headless, ~1.5s/sheet) |
+| **GB/T 50001 A3 Monochrome Vector PDF Booklet** | `PlotEngineApi` (`TZAIPLOT` / `plot_booklet`) or `accoreconsole.exe` (`DWG To PDF.pc3` + `monochrome.ctb`) | Vector A3 PDF (`420×297mm`) with FangSong TTF & GB/T lineweights | Zero |
 
-## Core Engineering Patterns
+## Mandatory 3-Stage Engineering Discipline
 
-### 1. Watertight Boolean Walls (Never Chop Wall Stubs)
+### Stage 1: Single-Source-of-Truth `BuildingIR` + 30-Second Human Pre-Flight Check
 
-Drawing disconnected single-segment wall stubs causes V-notches on angled corners and butt-joint seam lines at T-junctions. Always solve wall topology with `WallNetwork` (`shapely.unary_union` minus exact opening cutouts) first, then emit BOTH 2D closed polylines AND 3D ACIS `Solid3d` extrusions from the exact same solved polygons:
+Never hardcode separate coordinates for 1F, 2F, 3F, elevations, sections, and 3D models. Always build ONE `BuildingIR` first, validate topology mathematically, and show the Chinese pre-flight checklist to confirm door swings, column counts, and stair directions BEFORE generating CAD:
 
 ```python
-from engine.arch_engine import WallNetwork, ArchSheet2D, ArchModel3D
+from engine import BuildingIR, T20NativeCompiler, UniversalFallbackCompiler, sample_t20_villa_ir
+import pytianzheng as tz
 
-wn = WallNetwork()
-wn.add_loop([(0, 0), (12000, 0), (12000, 9000), (0, 9000)], thickness=240, closed=True)
-wn.add_wall(6000, 0, 6000, 9000, thickness=200)
-wn.add_opening(2000, 0, 3800, 0, kind="window", sill_h=900, head_h=2700)
-solved = wn.solve()  # 100% closed piers + exact 3D sills & lintels
-
-sh = ArchSheet2D()
-sh.draw_solved_walls(solved)  # Zero V-notches, zero T-junction seams!
+ir = sample_t20_villa_ir()  # or build from target blueprint
+report = ir.validate()      # Checks: closed outer loops, snapped interior walls, openings on walls,
+                            # zero duplicate columns, vertical elevation continuity, & 2F/3F stairwell alignment!
+assert report.ok, report.summary()
+print(ir.render_preflight_checklist())  # Confirm door swings & stair up/down sides in 30 seconds!
 ```
 
-### 2. Every Single Floor DWG Must Embed Its Own 3D Solids
+### Stage 2: Native T20 Compilation (`TZAIGENPROTO` + `T20NativeCompiler`) or Universal Fallback
 
-Never put 3D solids only in a separate master model while leaving `01_1F.dwg`, `02_2F.dwg`, `03_3F.dwg`, `04_Roof.dwg` flat (`Z=0`). Pass `model_3d=...` to `ArchSheet2D.export_dwg_and_pdf()` so:
-- Saved `.dwg` retains BOTH the closed 2D plan (`Z=0`) AND full-height 3D ACIS solids (`WALL_3D`, `SLAB_3D`, `WINDOW_3D`, `COL_3D`, `BALC_3D`, `STAIR_3D`, `ROOF_3D`).
-- Generated 2D A3 PDF plots only the clean 2D layers without 3D clutter.
+1. **One-time T20 prototype extraction**: In Tianzheng T20, open any drawing containing one clean wall, opening, column, stair, balcony, slab, and roof, then run command **`TZAIGENPROTO`** (or `client.extract_prototypes()`). This writes `prototypes/unit_*.dwg` in native T20 `AC1027` format so Side-DB cloning works with **zero modal dialogs**.
+2. **Compile from `BuildingIR`**:
+   - **Native T20 path**: `T20NativeCompiler(tz.connect_t20(), strategy="side_db").compile_project(ir, out_dir, plot_pdf=True)` -> outputs per-floor `AC1027` DWGs + `楼层表_manifest.json` (import straight into T20 `工程管理 -> 楼层表` for automatic 3D building, elevations & sections!).
+   - **Headless fallback path**: `UniversalFallbackCompiler().compile_project(ir, out_dir, build_pdf=True)` -> solves watertight `WallNetwork`, automatically subtracts stairwells via `floor.slab_with_stair_cutouts()`, embeds per-floor 3D ACIS `Solid3d`, and builds `00_三维总装模型.dwg` + A3 PDF booklet.
 
-### 3. Mandatory Multi-Angle Visual QA Before Delivery
+### Stage 3: Mandatory Room-Level 1:1 Crop QA + 360° 3D QA
 
-Never claim a CAD set is complete from entity counts alone:
-1. Render **every 2D PDF sheet** to PNG (`pymupdf`, 150+ DPI) and inspect for overlapping dims, clipped titles, or missing Chinese fonts.
-2. Render **all 6 real AutoCAD 3D Hidden-line angles** (`SW`, `SE`, `NE`, `NW`, `South`, `West`) PLUS each individual floor's 3D cutaway to catch floating slabs, poking roof triangles, or disconnected beams before delivery.
+Full-sheet thumbnails hide wrong door swings and flipped stair runs. Before claiming completion:
+1. Render **every 2D PDF page** at 180+ DPI AND inspect zoomed **room/stairwell/entry crops** for:
+   - Exact column count & placement (zero extra columns)
+   - Door hinge corner & swing arc direction matching the reference
+   - Stairwell `上`/`下` side & flight continuity across 1F -> 2F -> 3F (top floor has `has_up=False`!)
+   - Zero unclosed walls, zero overlapping dimensions, zero `???` Chinese font tofu
+2. Render **all 6 3D Hidden-line angles** (`SW`, `SE`, `NE`, `NW`, `South`, `West`) PLUS each single-floor 3D cutaway to verify zero sealed stairwells, zero floating slabs, and real wall height in every floor DWG.
 
 ## Quick Reference
 
 | Task | Command / Entry Point |
 |---|---|
-| Build & install AutoCAD/Tianzheng .NET MCP bundle | `powershell -File plugin/install_bundle.ps1` |
-| One-click GB/T A3 PDF inside Tianzheng/AutoCAD | Type `TZAIPLOT` in CAD command line |
-| Start hidden background Tianzheng worker | Type `TZAIBGSTART` or call `start_background_worker` |
-| Off-screen zero-UI Side-DB drawing (`TDbWall` + 3D) | `client.bg_new()` -> `bg_walls()` / `bg_draw()` -> `bg_save()` |
-| Headless `AC1027` 2D+3D DWG + GB/T A3 PDF | `ArchSheet2D.export_dwg_and_pdf(..., model_3d=m)` |
-| Merge single-sheet PDFs into multi-page booklet | `merge_pdfs(sheet_pdfs, "booklet_A3.pdf")` |
+| Build & install dual `R23` (CAD 2020) + `R24` (CAD 2021–2024) bundle | `powershell -File plugin/install_bundle.ps1 -Target All` |
+| Build specifically for AutoCAD 2020 (`R23`, T20 primary) | `powershell -File plugin/build.ps1 -Target R23 -AcadDir "C:\Program Files\Autodesk\AutoCAD 2020"` |
+| Extract native T20 prototype templates (once) | Type `TZAIGENPROTO` in T20 or call `client.extract_prototypes()` |
+| Check detected Tianzheng edition (`T20`/`T30`) & health | `TZAISTATUS` or `curl http://127.0.0.1:18924/health` |
+| Off-screen zero-UI native T20 cloning | `client.bg_new()` -> `bg_walls()` + `bg_objects("stair"/"column"/"opening", ...)` -> `bg_save(..., dwg_version="AC1027")` |
+| One-click GB/T A3 monochrome vector PDF | Type `TZAIPLOT` in CAD or call `client.plot_booklet(...)` |
 
 ## Common Mistakes & Verified Fixes
 
 | Symptom | Root Cause | Fix |
 |---|---|---|
-| Walls not closed / diagonal V-notches / T-joint seams | Individual chopped wall stubs without boolean merge | Use `WallNetwork.add_loop(..., closed=True)` + `unary_union` minus cutouts |
-| T20 + CAD2020 shows flat/broken proxies from T30 DWG | T30 writes `T30V1` custom schema unreadable by T20 (`T20V2..V9`) | Export pure native `AC1027` (`LWPOLYLINE` + ACIS `Solid3d`), OR run T30 `TSaveAs -> T20V6/V8` |
-| Single floor DWG (`03_3F.dwg`) is flat in 3D view | 3D solids placed only in master model `00` | Embed floor `ArchModel3D` (`WALL_3D`/`SLAB_3D`) inside every floor/roof DWG |
-| Chinese labels render as `???` in PDF | Default `Standard` text style uses SHX without bigfont | Set `Standard` and `GB_FS` to `simfang.ttf` (`FangSong`, charset `134`, XScale `0.78`) |
-| `AR-RSHKE` roof tile hatch prints blank across versions | External `.pat` missing or unexpanded in DXF | Generate clipped vector staggered roof tile courses directly with `shapely` |
-| `accoreconsole.exe` `_PLINE` fails with 3D coords | `_PLINE` only accepts `x,y,z` on vertex 0; vertices 1..N must be 2D `x,y` | Pass `z` on first point only (`x0,y0,z x1,y1 ... C`) |
-| `accoreconsole.exe` `_-PLOT` rejects paper name on Chinese AutoCAD | Display paper name is localized in `zh-CN` | Write `.scr` in `gb18030` with `ISO full bleed A3 (420.00 x 297.00 毫米)` |
-| Hidden background `acad.exe` hangs after `Process.Kill()` | Unclean kill triggers invisible Drawing Recovery modal on next boot | Prefer `accoreconsole.exe` (zero GUI) or quit gracefully; use unique GUID temp DWG names before `SaveAs` |
+| T30 native DWG degrades to 2D proxies in T20 | T30 writes `T30V1` schema unreadable by T20 (`T20V2..V9`) | Author on **T20 baseline** (opens natively in both T20 & T30!), save `AC1027`, OR use `UniversalFallbackCompiler` |
+| Walls unclosed / V-notches / dangling interior stubs | Disconnected wall segments without topology check | Define closed `WallLoop` + run `ir.validate()` before drawing; solve with `WallNetwork` in fallback mode |
+| 2F/3F staircase flight reversed or upper slab covers stairwell | Floor plans & 3D slabs authored separately without shaft linkage | Define `StairwellSpec` in `BuildingIR`; `ir.validate()` enforces cross-floor shaft IoU & `slab_with_stair_cutouts()` cuts the slab automatically |
+| Single floor DWG (`03_3F.dwg`) is flat (`Z=0`) in 3D view | 3D solids placed only in master model `00` | Embed floor `ArchModel3D` inside every floor DWG (or use T20 native `TDbWall` with `Height`) |
+| Modal dialog blocks scripted `TOpening` / `TRStair` / `TExplode` | Interactive Tianzheng commands open modal UI panels | Run `TZAIGENPROTO` once, then place via `bg_clone_objects` + COM properties (zero dialogs!) |
+| Chinese labels render as `???` in PDF | Default `Standard` style uses SHX without bigfont | Set `Standard` and `GB_FS` to `simfang.ttf` (`FangSong`, charset `134`, XScale `0.78`) |
+| `accoreconsole.exe` `_-PLOT` rejects A3 paper name on Chinese AutoCAD | Paper display name is localized in `zh-CN` | Write `.scr` in `gb18030` with `ISO full bleed A3 (420.00 x 297.00 毫米)` |
+| Background worker fails on T20 because profile is hardcoded | Hardcoded `/p "TArch30V1"` fails on T20 installations | v0.6.0 auto-inherits active `CPROFILE` (or `TZAI_PROFILE` env var) |
 
 ## Supporting References
 
-- Native Tianzheng commands, COM properties, and T20/T30 version matrix: `references/tianzheng-commands.md`
+- Tianzheng T20/T30 SDK matrix, `TZAIGENPROTO` prototypes, native commands & COM properties: `references/tianzheng-commands.md`
 - GB/T 50001 A3 frame coordinates, lineweight hierarchy, and PDF plotting: `references/gbt-a3-plotting.md`
-- End-to-end architectural drafting & QA pipeline: `docs/WORKFLOW.md`
+- Complete end-to-end T20-first architecture & QA pipeline: `docs/WORKFLOW.md`

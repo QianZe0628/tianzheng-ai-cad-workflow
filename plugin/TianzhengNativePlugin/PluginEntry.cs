@@ -86,7 +86,7 @@ namespace TianzhengNativePlugin
                     _server = srv;
                     _activePort = p;
                     string mode = BackgroundWorker.IsThisProcessBackground ? "BACKGROUND-WORKER" : "FOREGROUND";
-                    WriteLine("Native Tianzheng MCP Server v0.5.0 [" + mode + "] started at " + _server.Url);
+                    WriteLine("Native Tianzheng MCP Server v0.6.0 [" + mode + " / " + BackgroundWorker.DetectTianzhengEdition() + "] started at " + _server.Url);
                     return;
                 }
                 catch
@@ -131,7 +131,7 @@ namespace TianzhengNativePlugin
         {
             if (_server != null && _server.IsRunning)
             {
-                WriteLine("RUNNING -> " + _server.Url + " (v0.5.0, Mode=" + (BackgroundWorker.IsThisProcessBackground ? "background" : "foreground") + ", DefaultTarget=" + (DefaultBackgroundMode ? "background" : "foreground") + ")");
+                WriteLine("RUNNING -> " + _server.Url + " (v0.6.0, Edition=" + BackgroundWorker.DetectTianzhengEdition() + ", Mode=" + (BackgroundWorker.IsThisProcessBackground ? "background" : "foreground") + ", DefaultTarget=" + (DefaultBackgroundMode ? "background" : "foreground") + ")");
                 WriteLine("Side-DB Offscreen Sessions: " + SideDbEngine.ActiveCount);
                 WriteLine("Hidden Background Worker (port " + BackgroundWorker.WorkerPort + "): " + (BackgroundWorker.IsWorkerAlive() ? "ALIVE" : "STOPPED"));
             }
@@ -235,6 +235,20 @@ namespace TianzhengNativePlugin
             catch (System.Exception ex)
             {
                 WriteLine("TZAIPLOT error: " + ex.Message);
+            }
+        }
+
+        [CommandMethod("TZAIGENPROTO", CommandFlags.Session)]
+        public void CmdExtractPrototypes()
+        {
+            try
+            {
+                var res = TianzhengApi.ExtractPrototypes(new System.Collections.Generic.Dictionary<string, object>());
+                WriteLine("TZAIGENPROTO result: " + JsonHelper.Serialize(res));
+            }
+            catch (System.Exception ex)
+            {
+                WriteLine("TZAIGENPROTO error: " + ex.Message);
             }
         }
     }

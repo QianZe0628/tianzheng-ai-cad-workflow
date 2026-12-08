@@ -1,28 +1,39 @@
-# Tianzheng AI CAD Workflow (`tianzheng-ai-cad-workflow`)
+# Tianzheng AI CAD Workflow (`tianzheng-ai-cad-workflow`) — v0.6.0 (T20-First)
 
-[![AutoCAD](https://img.shields.io/badge/AutoCAD-2020--2025%20(AC1027)-blue)](https://www.autodesk.com/)
-[![Tianzheng](https://img.shields.io/badge/天正建筑-T20%20%2F%20T30-brightgreen)](#)
+[![Tianzheng](https://img.shields.io/badge/基准平台-天正建筑%20T20%20(向上兼容%20T30)-brightgreen)](#)
+[![AutoCAD](https://img.shields.io/badge/AutoCAD-2019--2024%20(R23%2FR24%20AC1027)-blue)](https://www.autodesk.com/)
 [![Agent Skill](https://img.shields.io/badge/Agent%20Skill-SKILL.md-purple)](skills/tianzheng-cad-workflow/SKILL.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-面向 **AutoCAD + 天正建筑（T20 / T30）** 的全链路 AI 建筑施工图自动化生成工作流、原生进程内 .NET MCP 插件、全闭合布尔建墙/三维 ACIS 引擎与跨平台 Agent Skill。
+面向 **天正建筑 T20（基准，100% 向上兼容 T30）+ AutoCAD 2019–2024（`R23` / `R24`）** 的全链路 AI 建筑施工图自动化生成工作流：包含统一单一事实源 `BuildingIR`、原生 T20 进程内 .NET MCP 插件（双架构 Autoloader + `TZAIGENPROTO` 零弹窗原型克隆器）、全闭合布尔建墙 / 3D ACIS 通用兜底引擎、国标 GB/T 50001 A3 黑白矢量出图引擎与跨平台 Agent Skill。
 
 ---
 
-## 核心特性
+## 为什么 v0.6.0 以天正 T20 为基准？
 
-1. **全闭合布尔墙体 + 二三维一体化引擎（`engine/arch_engine.py`）**
-   - 使用 `shapely` 对外墙闭合回路（含斜角八角塔）与内墙进行精确斜接并集与门窗洞口扣减，彻底消除墙角不闭合、V 型缺口与 T 型接缝线。
-   - 同一套布尔墙体轮廓同时驱动 **2D 施工平面图** 与 **3D ACIS `Solid3d` 实体墙高/窗台/过梁/楼板/坡屋顶**，每张单层 DWG 均自带真实三维实体高度。
-   - 统一经由 AutoCAD 官方无头核心引擎 `accoreconsole.exe` 导出 **`AC1027`（AutoCAD 2013/2020/2024 通用原生格式）**，**天正 T20+CAD2020 与天正 T30+CAD2024 打开效果 100% 一致**、零代理框、零干扰前台窗口（单张约 1.5–2.4 秒）。
-2. **国标 GB/T 50001 A3 黑白矢量施工图集 PDF 一键出图**
-   - 原生调用 `DWG To PDF.pc3` + `monochrome.ctb` + `ISO full bleed A3 (420×297mm)`，自动统一仿宋（`simfang.ttf`）防乱码字体与建筑规范线宽分级（内图框 `0.50mm`、墙体 `0.35mm`、门窗 `0.18mm`、轴线标注 `0.09mm`）。
-   - 自动套绘标准 **加粗内图框 + 左侧竖向会签栏（审核/校对/设计/制图）+ 右下角标题栏（图名/图号/比例/页次）** 并合并多页图集 PDF。
-3. **天正 / AutoCAD 原生进程内 C# MCP 插件 v0.5.1（`plugin/`）**
-   - 嵌入 Streamable HTTP MCP Server（默认 `http://127.0.0.1:18924/mcp`），毫秒级直接读写天正 `IComWall` / `IComOpening` / `IComSlab` / `IComStair` / `IComSlopeRoof` 等 COM 属性。
-   - **双后台模式**：支持离屏侧数据库 `SideDbEngine`（`bg_new` / `bg_walls` / `bg_draw` / `bg_save`，零 UI 触碰克隆生成真实 `TDbWall`）与隐藏后台工作进程 `BackgroundWorker`（`TZAIBGSTART`），以及天正内一键出图命令 `TZAIPLOT`。
-4. **即装即用 Agent Skill（`skills/tianzheng-cad-workflow/`）**
-   - 标准 `SKILL.md` + 参考文档（天正命令与 COM 属性速查、GB/T A3 蓝图打印规范），可直接复用到 Antigravity、Claude Code、Codex、Cursor 等 AI Coding Agent。
+天正自定义对象格式**严格向上兼容、不向下兼容**（实测 `tch_kernal.arx`：T30 写入 `T30V1`，T20 最高识别至 `T20V9`）：
+- **在 T20 基准下生成的原生构件（`TDbWall` / `TDbOpening` / `TDbColumn` / `TDbStair`）+ `AC1027` 格式**：在 **天正 T20 + AutoCAD 2020** 与 **天正 T30 + AutoCAD 2024** 中均可 **100% 原生打开**、双击/特性栏参数可编辑、自带真实三维高度，彻底告别 T30→T20 代理框降级！
+- **单源驱动消除细节漂移**：v0.6.0 引入 `engine/building_ir.py`，所有楼层平面、三维、立面、剖面均由同一份经过数学拓扑校验的 `BuildingIR` 编译生成，出图前自动校验墙体闭合、内墙端点贴合、洞口归属、柱位去重、跨层楼梯井上下贯通，并生成 **30 秒中文前置工程核对单**。
+
+---
+
+## 核心特性（v0.6.0）
+
+1. **统一单一事实源与前置拓扑校验（`engine/building_ir.py`）**
+   - 自动校验：闭合外墙圈非退化、内墙端点 15mm 内贴合主墙（消灭悬空未闭合墙段）、门窗洞口归属墙体且标高合法、柱位自动去重、相邻楼层标高零缝隙、以及 **1F→2F→3F 楼梯井 XY 重叠率与上下跑方向贯通校验**。
+   - 自动计算 `floor.slab_with_stair_cutouts()`，在楼板建模时自动扣减梯井洞口，从根源避免“上层楼板封死楼梯”或“二/三层楼梯错位”。
+   - 一键输出 `ir.render_preflight_checklist()`，30 秒人工核对门窗开启方向与楼梯上下跑后再出图。
+2. **天正 T20 原生编译器 + 无头通用 `AC1027` 双后端（`engine/t20_compiler.py` & `engine/arch_engine.py`）**
+   - **主路径 `T20NativeCompiler`**：通过 `pytianzheng` 离屏 Side-DB（`<50ms/层`，零干扰主界面）批量克隆原生 T20 墙体与 `TZAIGENPROTO` 提取的门窗/柱/楼梯原型，默认保存 **`AC1027`** 格式并输出 `楼层表_manifest.json`（可直接导入 T20 **工程管理 → 楼层表** 一键生成原生三维、立面、剖面）。
+   - **通用兜底 `UniversalFallbackCompiler`**：无需打开天正 GUI，使用 `shapely` 全闭合布尔墙体 + `accoreconsole.exe` 无头引擎生成每层自带 3D ACIS `Solid3d` 的通用 `AC1027` DWG 与国标 A3 矢量 PDF 图集。
+3. **双架构天正 / AutoCAD 原生进程内 C# MCP 插件 v0.6.0（`plugin/`）**
+   - **双 ABI Autoloader（`PackageContents.xml`）**：同时原生适配 **`Win64_R23`（AutoCAD 2019–2020 / 天正 T20 主基准）** 与 **`Win64_R24`（AutoCAD 2021–2024 / 天正 T20 V8–V10 & T30）**。
+   - **零弹窗原生原型克隆器**：新增 `TZAIGENPROTO` 命令与 `extract_prototypes` / `bg_clone_objects` MCP 工具，一次提取 `unit_wall / opening / column / stair / balcony / slab / roof.dwg`，离屏毫秒级生成真实天正构件并反射写入 COM 属性。
+   - **自动识别版本 & T20 模板优先**：`/health` 返回当前识别版本（`T20` / `T30`），后台工作进程自动继承当前 `CPROFILE`（不再硬编码 `TArch30V1`），所有保存接口默认 `AC1027`。
+4. **国标 GB/T 50001 A3 黑白矢量施工图集 PDF 一键出图**
+   - 原生调用 `DWG To PDF.pc3` + `monochrome.ctb` + `ISO full bleed A3 (420×297mm)`，自动统一仿宋（`simfang.ttf`）防乱码字体与建筑规范线宽分级，套绘标准 **加粗内图框 + 左侧竖向会签栏 + 右下角标题栏** 并合并多页图集 PDF。
+5. **即装即用 Agent Skill（`skills/tianzheng-cad-workflow/`）**
+   - 标准 `SKILL.md` + 参考文档（T20/T30 兼容矩阵、原型克隆、COM 属性速查、GB/T A3 蓝图打印规范），可直接复用到 Antigravity、Claude Code、Codex、Cursor 等 AI Coding Agent。
 
 ---
 
@@ -45,23 +56,25 @@
 ```text
 tianzheng-ai-cad-workflow/
 ├── docs/
-│   └── WORKFLOW.md                        # 端到端建筑 CAD 自动化制图与 360° 质检工作流
+│   └── WORKFLOW.md                        # v0.6.0 天正 T20 基准端到端制图与质检工作流
 ├── skills/
 │   └── tianzheng-cad-workflow/
-│       ├── SKILL.md                       # 可复用 Agent Skill 主文件
+│       ├── SKILL.md                       # 可复用 Agent Skill 主文件 (T20-First)
 │       └── references/
-│           ├── tianzheng-commands.md      # 天正 T20/T30 命令、COM 属性与跨版本兼容矩阵
+│           ├── tianzheng-commands.md      # T20/T30 SDK 矩阵、TZAIGENPROTO 原型克隆与 COM 属性
 │           └── gbt-a3-plotting.md         # GB/T 50001 A3 图框坐标、线宽与打印脚本规范
 ├── engine/
+│   ├── building_ir.py                     # 单一事实源 BuildingIR + 拓扑校验 + 30 秒中文核对单
+│   ├── t20_compiler.py                    # T20NativeCompiler (主) + UniversalFallbackCompiler (兜底)
 │   └── arch_engine.py                     # Shapely 全闭合布尔墙体 + 3D ACIS + A3 PDF 引擎
 ├── pytianzheng/
-│   └── __init__.py                        # 天正原生 MCP 插件 Python 客户端 (v0.5.0)
+│   └── __init__.py                        # 天正原生 MCP 插件 Python 客户端 (v0.6.0, T20-First)
 ├── plugin/
-│   ├── build.ps1                          # 自动探测 AutoCAD SDK 并编译 .NET 4.8 DLL
-│   ├── install_bundle.ps1                 # 一键部署到 Autodesk ApplicationPlugins 自动加载
-│   ├── PackageContents.xml                # Autodesk 官方自动加载清单
-│   ├── assets/unit_wall.dwg               # Side-DB 离屏克隆真实 TDbWall 原型墙
-│   └── TianzhengNativePlugin/             # C# 原生插件全量源码
+│   ├── build.ps1                          # 双架构编译器 (-Target Auto|R23|R24|All)
+│   ├── install_bundle.ps1                 # 一键部署双 ABI Autoloader Bundle
+│   ├── PackageContents.xml                # Autodesk 官方双系列清单 (R23 + R24)
+│   ├── assets/unit_wall.dwg               # 内置离屏克隆原型墙
+│   └── TianzhengNativePlugin/             # C# 原生插件 v0.6.0 全量源码
 └── examples/
     └── european_villa/
         ├── build_villa_master.py          # 欧式三层别墅 7 图 + A3 PDF 图集一键生成脚本
@@ -79,33 +92,43 @@ tianzheng-ai-cad-workflow/
 pip install -r requirements.txt
 ```
 
-### 2. 无头一键生成全套 2D+3D 通用 DWG（`AC1027`）与 A3 施工图集 PDF
-确保本机已安装 AutoCAD 2020–2025（含 `accoreconsole.exe`，如在自定义路径可设置环境变量 `AUTOCAD_CORE_CONSOLE`）：
-```bash
-python examples/european_villa/build_villa_master.py
-```
-全套 7 张 DWG 与合并后的 7 页 A3 矢量 PDF 将在 ~18 秒内输出至 `examples/european_villa/outputs/`。
-
-### 3. 编译并安装天正 / AutoCAD 原生进程内 MCP 插件（可选）
+### 2. 编译并安装双架构天正 T20 / T30 原生 MCP 插件（推荐）
+自动探测本机已安装的 AutoCAD 2019–2020 (`R23`) 与/或 AutoCAD 2021–2024 (`R24`) 并一键部署至 `%APPDATA%\Autodesk\ApplicationPlugins\TianzhengNativeAI.bundle`：
 ```powershell
-powershell -ExecutionPolicy Bypass -File plugin\install_bundle.ps1
+powershell -ExecutionPolicy Bypass -File plugin\install_bundle.ps1 -Target All
 ```
-重启天正建筑 / AutoCAD 后自动加载，命令行支持：
-- `TZAISTART` / `TZAISTOP` / `TZAISTATUS`：启停与检查本地 HTTP MCP 服务
-- `TZAIBGSTART` / `TZAIBGSTOP` / `TZAIBGMODE`：启停隐藏后台工作进程、切换默认后台绘图模式
-- `TZAIPLOT`：一键为当前图纸套绘国标 GB/T A3 图框并打印黑白矢量 PDF
+如需在 T20 机器上指定 AutoCAD 2020 SDK 路径：
+```powershell
+powershell -ExecutionPolicy Bypass -File plugin\install_bundle.ps1 -Target R23 -AcadDir "C:\Program Files\Autodesk\AutoCAD 2020"
+```
+重启天正 T20（或 T30 / AutoCAD）后自动加载，命令行支持：
+- `TZAISTATUS` / `TZAISTART` / `TZAISTOP`：查看识别版本（`T20`/`T30`）与启停 MCP 服务
+- `TZAIGENPROTO`：**（首次在 T20 中运行一次）** 从当前图纸一键提取原生 T20 构件原型库（`unit_wall / opening / column / stair / balcony / slab / roof.dwg`），供离屏零弹窗批量克隆
+- `TZAIBGSTART` / `TZAIBGSTOP` / `TZAIBGMODE`：启停隐藏后台天正进程（自动继承当前 T20/T30 配置）
+- `TZAIPLOT`：一键套绘国标 GB/T A3 图框并打印黑白矢量 PDF
+
+### 3. 使用统一 `BuildingIR` 生成天正 T20 原生图集（或无头通用兜底）
+```python
+from engine import sample_t20_villa_ir, T20NativeCompiler, UniversalFallbackCompiler
+import pytianzheng as tz
+
+ir = sample_t20_villa_ir()
+assert ir.validate().ok
+print(ir.render_preflight_checklist())  # 先核对门窗朝向与 1F-3F 楼梯方向
+
+# 主路径：编译为天正 T20 原生 AC1027 DWG（100% 向上兼容 T30）+ 楼层表清单
+T20NativeCompiler(tz.connect_t20(), strategy="side_db").compile_project(ir, "out_t20", plot_pdf=True)
+
+# 无头兜底：无需打开天正 GUI，直接产出 2D+3D ACIS 通用 AC1027 DWG + A3 图集 PDF
+UniversalFallbackCompiler().compile_project(ir, "out_universal", build_pdf=True)
+```
 
 ### 4. 安装 Agent Skill 到本地 AI 工具
-将 `skills/tianzheng-cad-workflow/` 复制到你的 Agent 技能目录即可自动发现：
 ```powershell
-Copy-Item -Recurse skills\tianzheng-cad-workflow "$env:USERPROFILE\.agents\skills\tianzheng-cad-workflow"
+Copy-Item -Recurse -Force skills\tianzheng-cad-workflow "$env:USERPROFILE\.agents\skills\tianzheng-cad-workflow"
 ```
 
 ---
-
-## 已知局限与后续改进方向
-- 示例别墅的二、三层楼梯细节（踏步切线与三层梯井口造型）仍保留为当前快照版本，可在 `examples/european_villa/build_villa_master.py` 中直接按需继续微调。
-- 如项目强制要求在 **天正 T20** 的 `Ctrl+1` 特性栏中显示天正专有 `TDbWall` 参数对象（而非通用三维实体 `Solid3d`），需在天正 T30 中通过 **文件布图 → 图形导出 (`TSaveAs`) → `T20V6/V8`** 降级保存；详细说明见 [`skills/tianzheng-cad-workflow/references/tianzheng-commands.md`](skills/tianzheng-cad-workflow/references/tianzheng-commands.md)。
 
 ## License
 [MIT](LICENSE)

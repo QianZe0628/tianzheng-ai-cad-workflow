@@ -990,13 +990,37 @@ namespace TianzhengNativePlugin
         // =========================================================================
         // 10. DOCUMENT MANAGEMENT (NEW / OPEN / SAVE / DELETE ENTITIES)
         // =========================================================================
+        private static string ResolveDefaultTemplate()
+        {
+            string envTpl = Environment.GetEnvironmentVariable("TIANZHENG_TEMPLATE");
+            if (!string.IsNullOrWhiteSpace(envTpl) && File.Exists(envTpl)) return envTpl;
+            // T20-First template discovery (AutoCAD 2019-2024 + Tianzheng T20 V6..V10, then T30 fallback)
+            string[] candidates = new[]
+            {
+                @"C:\Tangent\TArchT20V10\sys24x64\ACAD.DWT",
+                @"C:\Tangent\TArchT20V10\sys23x64\ACAD.DWT",
+                @"C:\Tangent\TArchT20V9\sys24x64\ACAD.DWT",
+                @"C:\Tangent\TArchT20V9\sys23x64\ACAD.DWT",
+                @"C:\Tangent\TArchT20V8\sys23x64\ACAD.DWT",
+                @"C:\Tangent\TArchT20V7\sys23x64\ACAD.DWT",
+                @"C:\Tangent\TArchT20V6\sys23x64\ACAD.DWT",
+                @"D:\Tangent\TArchT20V9\sys23x64\ACAD.DWT",
+                @"D:\Tangent\TArchT20V8\sys23x64\ACAD.DWT",
+                @"D:\tianzheng\sys24x64\ACAD.DWT",
+                @"D:\tianzheng\sys23x64\ACAD.DWT"
+            };
+            foreach (string c in candidates)
+                if (File.Exists(c)) return c;
+            return "";
+        }
+
         public static Dictionary<string, object> NewDrawing(Dictionary<string, object> args)
         {
-            string defaultTpl = Environment.GetEnvironmentVariable("TIANZHENG_TEMPLATE") ?? @"D:\tianzheng\sys24x64\ACAD.DWT";
-            string template = JsonHelper.GetString(args, "template", defaultTpl);
+            string template = JsonHelper.GetString(args, "template", "");
+            if (string.IsNullOrWhiteSpace(template)) template = ResolveDefaultTemplate();
             return (Dictionary<string, object>)CadDispatcher.InvokeOnIdle(() =>
             {
-                Document doc = File.Exists(template)
+                Document doc = (!string.IsNullOrWhiteSpace(template) && File.Exists(template))
                     ? Application.DocumentManager.Add(template)
                     : Application.DocumentManager.Add("");
                 Application.DocumentManager.MdiActiveDocument = doc;
@@ -1030,6 +1054,12 @@ namespace TianzhengNativePlugin
         public static Dictionary<string, object> SaveDrawing(Dictionary<string, object> args)
         {
             string path = JsonHelper.GetString(args, "path", "");
+            string dwgVerStr = JsonHelper.GetString(args, "dwg_version", "AC1027");
+            DwgVersion saveVer = DwgVersion.AC1027; // AutoCAD 2013-2024 & Tianzheng T20/T30 compatible!
+            if (string.Equals(dwgVerStr, "current", StringComparison.OrdinalIgnoreCase)) saveVer = DwgVersion.Current;
+            else if (string.Equals(dwgVerStr, "AC1032", StringComparison.OrdinalIgnoreCase)) saveVer = DwgVersion.AC1032;
+            else if (string.Equals(dwgVerStr, "AC1024", StringComparison.OrdinalIgnoreCase)) saveVer = DwgVersion.AC1024;
+
             return (Dictionary<string, object>)CadDispatcher.InvokeInCommand(() =>
             {
                 Document doc = ActiveDoc();
@@ -1044,14 +1074,98 @@ namespace TianzhengNativePlugin
                     string dir = Path.GetDirectoryName(target);
                     if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
                         Directory.CreateDirectory(dir);
-                    doc.Database.SaveAs(target, DwgVersion.Current);
+                    doc.Database.SaveAs(target, saveVer);
                 }
                 return new Dictionary<string, object>
                 {
                     { "ok", true },
-                    { "saved_to", target }
+                    { "saved_to", target },
+                    { "dwg_version", saveVer.ToString() }
                 };
             }, 30000);
+        }
+
+        // =========================================================================
+        // 11. EXTRACT TIANZHENG T20/T30 PROTOTYPE LIBRARY (unit_wall/door/window/stair/col)
+        // =========================================================================
+        public static Dictionary<string, object> ExtractPrototypes(Dictionary<string, object> args)
+        {
+            string outDir = JsonHelper.GetString(args, "output_dir", "");
+            if (string.IsNullOrWhiteSpace(outDir))
+            {
+                string dllDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) ?? "";
+                outDir = Path.Combine(dllDir, "prototypes");
+            }
+            Directory.CreateDirectory(outDir);
+
+            return (Dictionary<string, object>)CadDispatcher.InvokeOnIdle(() =>
+            {
+                Document doc = ActiveDoc();
+                Database srcDb = doc.Database;
+                var exported = new Dictionary<string, string>();
+                var seenKinds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                using (doc.LockDocument())
+                using (Transaction tr = srcDb.TransactionManager.StartTransaction())
+                {
+                    BlockTable bt = (BlockTable)tr.GetObject(srcDb.BlockTableId, OpenMode.ForRead);
+                    BlockTableRecord ms = (BlockTableRecord)tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForRead);
+
+                    foreach (ObjectId id in ms)
+                    {
+                        if (id.IsErased) continue;
+                        Entity ent = tr.GetObject(id, OpenMode.ForRead) as Entity;
+                        if (ent == null) continue;
+                        string cls = EntityClassName(ent);
+                        string kind = MapPrototypeKind(cls);
+                        if (string.IsNullOrEmpty(kind) || seenKinds.Contains(kind)) continue;
+
+                        string outPath = Path.Combine(outDir, "unit_" + kind + ".dwg");
+                        try
+                        {
+                            using (Database tmpDb = new Database(true, true))
+                            {
+                                ObjectId dstMsId;
+                                using (Transaction trDst = tmpDb.TransactionManager.StartTransaction())
+                                {
+                                    BlockTable dbt = (BlockTable)trDst.GetObject(tmpDb.BlockTableId, OpenMode.ForRead);
+                                    dstMsId = dbt[BlockTableRecord.ModelSpace];
+                                    trDst.Commit();
+                                }
+                                var ids = new ObjectIdCollection { id };
+                                var map = new IdMapping();
+                                srcDb.WblockCloneObjects(ids, dstMsId, map, DuplicateRecordCloning.Ignore, false);
+                                tmpDb.SaveAs(outPath, DwgVersion.AC1027);
+                            }
+                            seenKinds.Add(kind);
+                            exported[kind] = outPath;
+                        }
+                        catch { }
+                    }
+                    tr.Commit();
+                }
+
+                return new Dictionary<string, object>
+                {
+                    { "ok", exported.Count > 0 },
+                    { "output_dir", outDir },
+                    { "edition", BackgroundWorker.DetectTianzhengEdition() },
+                    { "exported", exported }
+                };
+            }, 30000);
+        }
+
+        private static string MapPrototypeKind(string cls)
+        {
+            string u = (cls ?? "").ToUpperInvariant();
+            if (u.Contains("TDBWALL")) return "wall";
+            if (u.Contains("TDBOPENING")) return "opening";
+            if (u.Contains("TDBCOLUMN") || u.Contains("COLU")) return "column";
+            if (u.Contains("TDBSTAIR") || u.Contains("STAIR")) return "stair";
+            if (u.Contains("TDBBALC") || u.Contains("BALC")) return "balcony";
+            if (u.Contains("TDBSLAB") || u.Contains("SLAB")) return "slab";
+            if (u.Contains("TDBROOF") || u.Contains("ROOF")) return "roof";
+            return "";
         }
 
         public static Dictionary<string, object> DeleteEntities(Dictionary<string, object> args)

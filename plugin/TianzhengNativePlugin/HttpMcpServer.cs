@@ -17,7 +17,7 @@ namespace TianzhengNativePlugin
     /// </summary>
     public class HttpMcpServer
     {
-        public const string SERVER_VERSION = "0.5.0";
+        public const string SERVER_VERSION = "0.6.0";
 
         private readonly int _port;
         private readonly string _prefix;
@@ -96,6 +96,7 @@ namespace TianzhengNativePlugin
                         { "ok", true },
                         { "server", "tianzheng-native-mcp" },
                         { "version", SERVER_VERSION },
+                        { "edition", BackgroundWorker.DetectTianzhengEdition() },
                         { "mode", isBg ? "background" : "foreground" },
                         { "port", _port },
                         { "pid", Process.GetCurrentProcess().Id },
@@ -192,7 +193,7 @@ namespace TianzhengNativePlugin
                     { "protocolVersion", "2025-03-26" },
                     { "capabilities", new Dictionary<string, object> { { "tools", new Dictionary<string, object> { { "listChanged", false } } } } },
                     { "serverInfo", new Dictionary<string, object> { { "name", "tianzheng-native-mcp" }, { "version", SERVER_VERSION } } },
-                    { "instructions", "Native in-process Tianzheng T30 / AutoCAD 2024 MCP server (v0.4.0) with Dual Background Modes: (1) bg_* off-screen Side-Database tools (<20ms, zero UI touch), and (2) hidden background Tianzheng T30 worker on port 18925 (pass background=true on any tool or call start_background_worker)." }
+                    { "instructions", "Native in-process Tianzheng T20 (Primary) / T30 / AutoCAD 2019-2024 MCP server (v0.6.0) with Prototype Cloner (extract_prototypes + bg_clone_objects), Dual Background Modes (Side-DB bg_* tools <20ms zero UI touch + hidden background worker on port 18925), AC1027 default DWG saving, and GB/T A3 Vector PDF Plotter." }
                 };
             }
             if (method == "ping") return new Dictionary<string, object>();
@@ -273,11 +274,13 @@ namespace TianzhengNativePlugin
                 case "open_drawing": return TianzhengApi.OpenDrawing(args);
                 case "save_drawing": return TianzhengApi.SaveDrawing(args);
                 case "delete_entities": return TianzhengApi.DeleteEntities(args);
+                case "extract_prototypes": return TianzhengApi.ExtractPrototypes(args);
 
                 // --- Mode 1: In-Process Off-Screen Side-Database Tools (ZERO UI Touch!) ---
                 case "bg_new_drawing": return SideDbEngine.NewDrawing(args);
                 case "bg_draw": return SideDbEngine.BatchDraw(args);
                 case "bg_clone_walls": return SideDbEngine.CloneWallsFromTemplate(args);
+                case "bg_clone_objects": return SideDbEngine.CloneObjectsFromPrototype(args);
                 case "bg_set_view_3d": return SideDbEngine.SetView3D(args);
                 case "bg_inspect": return SideDbEngine.Inspect(args);
                 case "bg_save_drawing": return SideDbEngine.SaveDrawing(args);
@@ -404,8 +407,12 @@ namespace TianzhengNativePlugin
                     new Dictionary<string, object> { { "template", new Dictionary<string, object> { { "type", "string" } } }, { "background", BgProp() } }, null),
                 ToolDef("open_drawing", "Open an existing DWG file.",
                     new Dictionary<string, object> { { "path", new Dictionary<string, object> { { "type", "string" } } }, { "background", BgProp() } }, new[] { "path" }),
-                ToolDef("save_drawing", "Save active drawing directly to disk.",
-                    new Dictionary<string, object> { { "path", new Dictionary<string, object> { { "type", "string" } } }, { "background", BgProp() } }, null),
+                ToolDef("save_drawing", "Save active drawing directly to disk (defaults to AC1027 / AutoCAD 2013 for full T20 & T30 compatibility).",
+                    new Dictionary<string, object> {
+                        { "path", new Dictionary<string, object> { { "type", "string" } } },
+                        { "dwg_version", new Dictionary<string, object> { { "type", "string" } } },
+                        { "background", BgProp() }
+                    }, null),
                 ToolDef("cancel_command", "Cancel active command.", new Dictionary<string, object> { { "background", BgProp() } }, null),
                 ToolDef("delete_entities", "Erase entities by handle or all=true.",
                     new Dictionary<string, object> { { "handles", new Dictionary<string, object> { { "type", "array" } } }, { "all", new Dictionary<string, object> { { "type", "boolean" } } }, { "background", BgProp() } }, null),
@@ -439,6 +446,19 @@ namespace TianzhengNativePlugin
                         { "elevation", new Dictionary<string, object> { { "type", "number" } } },
                         { "usage", new Dictionary<string, object> { { "type", "string" } } }
                     }, new[] { "session_id", "walls" }),
+                ToolDef("extract_prototypes", "Extract single-entity Tianzheng T20/T30 prototype templates (unit_wall/opening/column/stair/balcony/slab/roof.dwg) from active drawing for zero-UI Side-DB cloning.",
+                    new Dictionary<string, object> {
+                        { "output_dir", new Dictionary<string, object> { { "type", "string" } } },
+                        { "background", BgProp() }
+                    }, null),
+                ToolDef("bg_clone_objects", "Clone any Tianzheng T20/T30 native prototype object (column, opening, stair, balcony, slab, roof) off-screen in a Side Database with exact placement, rotation, and COM properties.",
+                    new Dictionary<string, object> {
+                        { "session_id", new Dictionary<string, object> { { "type", "string" } } },
+                        { "kind", new Dictionary<string, object> { { "type", "string" } } },
+                        { "prototype_dwg", new Dictionary<string, object> { { "type", "string" } } },
+                        { "filter_class", new Dictionary<string, object> { { "type", "string" } } },
+                        { "instances", new Dictionary<string, object> { { "type", "array" } } }
+                    }, new[] { "session_id", "instances" }),
                 ToolDef("bg_set_view_3d", "Set 3D isometric view & visual style directly inside an off-screen Side Database.",
                     new Dictionary<string, object> {
                         { "session_id", new Dictionary<string, object> { { "type", "string" } } },
@@ -450,10 +470,11 @@ namespace TianzhengNativePlugin
                         { "session_id", new Dictionary<string, object> { { "type", "string" } } },
                         { "limit", new Dictionary<string, object> { { "type", "integer" } } }
                     }, new[] { "session_id" }),
-                ToolDef("bg_save_drawing", "Save an off-screen Side Database directly to a .dwg file on disk (zero UI touch!).",
+                ToolDef("bg_save_drawing", "Save an off-screen Side Database directly to a .dwg file on disk (defaults to AC1027 for full T20 & T30 compatibility, zero UI touch!).",
                     new Dictionary<string, object> {
                         { "session_id", new Dictionary<string, object> { { "type", "string" } } },
                         { "path", new Dictionary<string, object> { { "type", "string" } } },
+                        { "dwg_version", new Dictionary<string, object> { { "type", "string" } } },
                         { "close_after", new Dictionary<string, object> { { "type", "boolean" } } }
                     }, new[] { "session_id", "path" }),
                 ToolDef("bg_close_drawing", "Dispose an off-screen Side Database session.",
@@ -509,7 +530,7 @@ namespace TianzhengNativePlugin
                     }, new[] { "sheets" }),
 
                 // Mode 2: Hidden Background Worker Management Tools
-                ToolDef("start_background_worker", "Spawn a hidden background Tianzheng T30 worker process on port 18925 so AI draws with full native TGWALL/TOpening while user draws undisturbed in main GUI.",
+                ToolDef("start_background_worker", "Spawn a hidden background Tianzheng T20/T30 worker process on port 18925 so AI draws with full native TGWALL/TOpening while user draws undisturbed in main GUI.",
                     new Dictionary<string, object> {
                         { "port", new Dictionary<string, object> { { "type", "integer" } } },
                         { "wait_seconds", new Dictionary<string, object> { { "type", "integer" } } },

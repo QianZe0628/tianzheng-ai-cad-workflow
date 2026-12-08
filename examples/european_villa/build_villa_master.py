@@ -3,7 +3,7 @@
 r"""
 build_villa_master.py — 欧式独栋三层别墅（顶级注册建筑师 1:1 精绘 + 100% 闭合布尔墙体 + T20/CAD2020 与 T30/CAD2024 完美通用版）
 
-Generates into C:\Users\YMB\.gemini\antigravity\scratch\european_villa_cad\ :
+Generates into ./outputs/ :
   1. 01_一层平面图.dwg           (AC1027 通用原生 DWG + 100% 闭合布尔墙体 + 真弧门窗 + CENTER 轴网 + GB 标注)
   2. 02_二层平面图.dwg           (AC1027 通用原生 DWG + 挑空起居室/④-D方柱/门廊坡顶/阳台/双跑梯)
   3. 03_三层平面图.dwg           (AC1027 通用原生 DWG + 三大露台/健身房/双卫/完整标注)
