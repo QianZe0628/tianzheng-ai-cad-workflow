@@ -451,9 +451,34 @@ class UniversalFallbackCompiler:
                     bp = Polygon(b.polygon).buffer(0)
                     m3d.extrude_shapely(bp, z0 - b.slab_thick, b.slab_thick, "BALC_3D", 252)
 
-        # 3. Openings, Columns, Stairwells, Balconies, Grid Axes & Rooms
+        # 3. Openings (2D + FULL 3D ACIS frames/leaves/mullions!), Columns, Stairwells, Balconies, Grid Axes & Rooms
         for op in floor.openings:
             self._draw_opening_2d(sheet, op)
+            for m3d, z0 in targets:
+                if op.kind in ("door_single", "door_double"):
+                    # Compute exact swing CCW matching 2D opening spec so angled/closed 3D doors match 2D 100%!
+                    hx, hy = (op.x1, op.y1) if op.hinge_end == 0 else (op.x2, op.y2)
+                    ox, oy = (op.x2, op.y2) if op.hinge_end == 0 else (op.x1, op.y1)
+                    sv = op.swing_side.upper()
+                    tvec = {"N": (0.0, 1.0), "S": (0.0, -1.0), "E": (1.0, 0.0), "W": (-1.0, 0.0)}.get(sv)
+                    ccw = (((ox - hx) * tvec[1] - (oy - hy) * tvec[0]) >= 0.0) if tvec else (sv != "RIGHT")
+                    m3d.door_3d(
+                        op.x1, op.y1, op.x2, op.y2,
+                        z_base=z0 + op.sill_h,
+                        height=max(1800.0, op.head_h - op.sill_h),
+                        kind=op.kind,
+                        open_angle_deg=25.0,
+                        hinge_end=op.hinge_end,
+                        swing_ccw=ccw,
+                    )
+                elif op.kind in ("window", "bay_window"):
+                    m3d.window_3d(
+                        op.x1, op.y1, op.x2, op.y2,
+                        z_base=z0,
+                        sill_h=op.sill_h,
+                        head_h=op.head_h,
+                        mullions=max(1, op.mullions),
+                    )
         for c in floor.columns:
             if c.shape == "square":
                 sheet.col_square(c.cx, c.cy, half=c.radius)

@@ -1,4 +1,4 @@
-# Tianzheng AI CAD Workflow (`tianzheng-ai-cad-workflow`) — v0.6.0 (T20-First)
+# Tianzheng AI CAD Workflow (`tianzheng-ai-cad-workflow`) — v0.6.1 (T20-First)
 
 [![Tianzheng](https://img.shields.io/badge/基准平台-天正建筑%20T20%20(向上兼容%20T30)-brightgreen)](#)
 [![AutoCAD](https://img.shields.io/badge/AutoCAD-2019--2024%20(R23%2FR24%20AC1027)-blue)](https://www.autodesk.com/)
@@ -25,7 +25,7 @@
    - 一键输出 `ir.render_preflight_checklist()`，30 秒人工核对门窗开启方向与楼梯上下跑后再出图。
 2. **天正 T20 原生编译器 + 无头通用 `AC1027` 双后端（`engine/t20_compiler.py` & `engine/arch_engine.py`）**
    - **主路径 `T20NativeCompiler`**：通过 `pytianzheng` 离屏 Side-DB（`<50ms/层`，零干扰主界面）批量克隆原生 T20 墙体与 `TZAIGENPROTO` 提取的门窗/柱/楼梯原型，默认保存 **`AC1027`** 格式并输出 `楼层表_manifest.json`（可直接导入 T20 **工程管理 → 楼层表** 一键生成原生三维、立面、剖面）。
-   - **通用兜底 `UniversalFallbackCompiler`**：无需打开天正 GUI，使用 `shapely` 全闭合布尔墙体 + `accoreconsole.exe` 无头引擎生成每层自带 3D ACIS `Solid3d` 的通用 `AC1027` DWG 与国标 A3 矢量 PDF 图集。
+   - **通用兜底 `UniversalFallbackCompiler`**：无需打开天正 GUI，使用 `shapely` 全闭合布尔墙体 + `accoreconsole.exe` 无头引擎生成每层自带真实 3D ACIS `Solid3d`（含 **`ArchModel3D.door_3d()` 全高三维门框/单双开门扇/门把手** 与 **`ArchModel3D.window_3d()` 四边窗框/中挺/上亮/凹嵌玻璃**）的通用 `AC1027` DWG 与国标 A3 矢量 PDF 图集。
 3. **双架构天正 / AutoCAD 原生进程内 C# MCP 插件 v0.6.0（`plugin/`）**
    - **双 ABI Autoloader（`PackageContents.xml`）**：同时原生适配 **`Win64_R23`（AutoCAD 2019–2020 / 天正 T20 主基准）** 与 **`Win64_R24`（AutoCAD 2021–2024 / 天正 T20 V8–V10 & T30）**。
    - **零弹窗原生原型克隆器**：新增 `TZAIGENPROTO` 命令与 `extract_prototypes` / `bg_clone_objects` MCP 工具，一次提取 `unit_wall / opening / column / stair / balcony / slab / roof.dwg`，离屏毫秒级生成真实天正构件并反射写入 COM 属性。

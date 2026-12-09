@@ -762,7 +762,7 @@ class ArchSheet2D:
             os.makedirs(os.path.dirname(os.path.abspath(verify_3d_pdf)), exist_ok=True)
             if os.path.exists(verify_3d_pdf):
                 os.remove(verify_3d_pdf)
-            dwg_lines.append("_-LAYER OFF AXIS,AXIS_BUBBLE,DIM,DIM_TICK,TEXT,TITLE,SYMBOL,WALL,WINDOW,DOOR,FIXTURE,BALC,STAIR,PROJ_SOLID,PROJ_DASH,ROOF_EAVE,ROOF_RIDGE\n")
+            dwg_lines.append("_-LAYER OFF AXIS,AXIS_EXT,AXIS_BUBBLE,DIM,DIM_TICK,DIM_TEXT,TEXT,TITLE,TITLE_LINE,SYMBOL,WALL,WINDOW,DOOR,FIXTURE,WC_FIXTURE,BALC,STAIR,STAIR_ARROW,SIDELIGHT,PORTICO_BASE,PROJ_SOLID,PROJ_DASH,ROOF_EAVE,ROOF_RIDGE\n")
             dwg_lines.append("_VPOINT -1,-1,0.72")
             dwg_lines.append("_ZOOM E")
             dwg_lines.append(
@@ -922,6 +922,153 @@ class ArchModel3D:
         for i in range(n):
             j = (i + 1) % n
             self.face3d(pts[i], pts[j], bot[j], bot[i], layer, color)
+
+    def _oriented_bar(
+        self,
+        ox: float, oy: float,
+        ux: float, uy: float,
+        nx: float, ny: float,
+        s0: float, s1: float,
+        t0: float, t1: float,
+        z_bot: float, height: float,
+        layer: str, color: int,
+    ):
+        """Extrude an arbitrarily oriented horizontal rectangular prism along unit axis (ux,uy) & normal (nx,ny)."""
+        if abs(s1 - s0) < 2.0 or abs(t1 - t0) < 2.0 or abs(height) < 2.0:
+            return
+        pts = [
+            (ox + ux * s0 + nx * t0, oy + uy * s0 + ny * t0),
+            (ox + ux * s1 + nx * t0, oy + uy * s1 + ny * t0),
+            (ox + ux * s1 + nx * t1, oy + uy * s1 + ny * t1),
+            (ox + ux * s0 + nx * t1, oy + uy * s0 + ny * t1),
+        ]
+        self.extrude_poly(pts, z_bot, height, layer, color)
+
+    def door_3d(
+        self,
+        x1: float, y1: float, x2: float, y2: float,
+        z_base: float,
+        height: float = 2100.0,
+        kind: str = "door_single",
+        wall_thick: float = 200.0,
+        frame_w: float = 55.0,
+        leaf_thick: float = 48.0,
+        open_angle_deg: float = 0.0,
+        hinge_end: int = 0,
+        swing_ccw: bool = True,
+        glazed: bool = False,
+        frame_layer: str = "DOOR_3D",
+        leaf_layer: str = "DOOR_3D",
+        frame_color: int = 34,
+        leaf_color: int = 42,
+        glass_color: int = 4,
+    ):
+        """Build a genuine full-height 3D ACIS Solid3d architectural door (3-sided frame + full-height leaf/leaves + handles).
+        Works for ANY wall angle (horizontal, vertical, or diagonal) and NEVER leaves an empty 2D-only doorway!"""
+        dx, dy = x2 - x1, y2 - y1
+        w = math.hypot(dx, dy)
+        if w < 300.0 or height < 1000.0:
+            return
+        ux, uy = dx / w, dy / w
+        nx, ny = -uy, ux
+        ht = wall_thick / 2.0 + 10.0  # Frame wraps wall thickness cleanly by 10mm each side
+
+        # 1. Left jamb, Right jamb, and Top head rail (3-sided door frame)
+        self._oriented_bar(x1, y1, ux, uy, nx, ny, 0.0, frame_w, -ht, ht, z_base, height, frame_layer, frame_color)
+        self._oriented_bar(x1, y1, ux, uy, nx, ny, w - frame_w, w, -ht, ht, z_base, height, frame_layer, frame_color)
+        self._oriented_bar(x1, y1, ux, uy, nx, ny, frame_w, w - frame_w, -ht, ht, z_base + height - frame_w, frame_w, frame_layer, frame_color)
+
+        # 2. Full-height 3D door leaf panel(s)
+        clear_w = w - 2.0 * frame_w
+        leaf_h = height - frame_w - 8.0
+        hl = leaf_thick / 2.0
+
+        def _emit_leaf(hx: float, hy: float, lux: float, luy: float, lw: float, handle_at_far: bool = True):
+            lnx, lny = -luy, lux
+            if glazed and lw > 450.0 and leaf_h > 1400.0:
+                stile = 110.0
+                bot_rail = 260.0
+                top_rail = 180.0
+                # Perimeter stiles & rails + glass vision core
+                self._oriented_bar(hx, hy, lux, luy, lnx, lny, 0.0, stile, -hl, hl, z_base + 5.0, leaf_h, leaf_layer, leaf_color)
+                self._oriented_bar(hx, hy, lux, luy, lnx, lny, lw - stile, lw, -hl, hl, z_base + 5.0, leaf_h, leaf_layer, leaf_color)
+                self._oriented_bar(hx, hy, lux, luy, lnx, lny, stile, lw - stile, -hl, hl, z_base + 5.0, bot_rail, leaf_layer, leaf_color)
+                self._oriented_bar(hx, hy, lux, luy, lnx, lny, stile, lw - stile, -hl, hl, z_base + 5.0 + leaf_h - top_rail, top_rail, leaf_layer, leaf_color)
+                self._oriented_bar(hx, hy, lux, luy, lnx, lny, stile, lw - stile, -12.0, 12.0, z_base + 5.0 + bot_rail, leaf_h - bot_rail - top_rail, "WINDOW_3D", glass_color)
+            else:
+                self._oriented_bar(hx, hy, lux, luy, lnx, lny, 0.0, lw, -hl, hl, z_base + 5.0, leaf_h, leaf_layer, leaf_color)
+            # 3D metallic lever/pull handle at Z = 1000mm
+            hs = (lw - 85.0) if handle_at_far else 85.0
+            self._oriented_bar(hx, hy, lux, luy, lnx, lny, hs - 22.0, hs + 22.0, -(hl + 42.0), hl + 42.0, z_base + 980.0, 150.0, frame_layer, 7)
+
+        if kind == "door_double":
+            gap = 12.0
+            lw = (clear_w - gap) / 2.0
+            # Left leaf hinged at s = frame_w
+            h1x, h1y = x1 + ux * frame_w, y1 + uy * frame_w
+            ang1 = math.radians(open_angle_deg if swing_ccw else -open_angle_deg)
+            u1x, u1y = ux * math.cos(ang1) - uy * math.sin(ang1), ux * math.sin(ang1) + uy * math.cos(ang1)
+            _emit_leaf(h1x, h1y, u1x, u1y, lw, handle_at_far=True)
+            # Right leaf hinged at s = w - frame_w pointing opposite (-ux, -uy)
+            h2x, h2y = x1 + ux * (w - frame_w), y1 + uy * (w - frame_w)
+            ang2 = math.radians(-open_angle_deg if swing_ccw else open_angle_deg)
+            rux, ruy = -ux, -uy
+            u2x, u2y = rux * math.cos(ang2) - ruy * math.sin(ang2), rux * math.sin(ang2) + ruy * math.cos(ang2)
+            _emit_leaf(h2x, h2y, u2x, u2y, lw, handle_at_far=True)
+        else:
+            if hinge_end == 0:
+                hx, hy = x1 + ux * frame_w, y1 + uy * frame_w
+                bux, buy = ux, uy
+            else:
+                hx, hy = x1 + ux * (w - frame_w), y1 + uy * (w - frame_w)
+                bux, buy = -ux, -uy
+            ang = math.radians(open_angle_deg if swing_ccw else -open_angle_deg)
+            lux, luy = bux * math.cos(ang) - buy * math.sin(ang), bux * math.sin(ang) + buy * math.cos(ang)
+            _emit_leaf(hx, hy, lux, luy, clear_w, handle_at_far=True)
+
+    def window_3d(
+        self,
+        x1: float, y1: float, x2: float, y2: float,
+        z_base: float,
+        sill_h: float = 800.0,
+        head_h: float = 2600.0,
+        wall_thick: float = 200.0,
+        mullions: int = 1,
+        transom_ratio: float = 0.72,
+        frame_w: float = 55.0,
+        frame_layer: str = "WINDOW_3D",
+        glass_layer: str = "WINDOW_3D",
+        frame_color: int = 7,
+        glass_color: int = 140,
+    ):
+        """Build a genuine 3D ACIS Solid3d framed architectural window (outer sill/head/jambs + mullions + transom + recessed glass)."""
+        dx, dy = x2 - x1, y2 - y1
+        w = math.hypot(dx, dy)
+        h = head_h - sill_h
+        if w < 250.0 or h < 250.0:
+            return
+        ux, uy = dx / w, dy / w
+        nx, ny = -uy, ux
+        fd = min(wall_thick * 0.42, 75.0)
+        z0 = z_base + sill_h
+
+        # Outer 4-sided window frame
+        self._oriented_bar(x1, y1, ux, uy, nx, ny, 0.0, w, -fd, fd, z0, frame_w, frame_layer, frame_color)
+        self._oriented_bar(x1, y1, ux, uy, nx, ny, 0.0, w, -fd, fd, z0 + h - frame_w, frame_w, frame_layer, frame_color)
+        self._oriented_bar(x1, y1, ux, uy, nx, ny, 0.0, frame_w, -fd, fd, z0 + frame_w, h - 2.0 * frame_w, frame_layer, frame_color)
+        self._oriented_bar(x1, y1, ux, uy, nx, ny, w - frame_w, w, -fd, fd, z0 + frame_w, h - 2.0 * frame_w, frame_layer, frame_color)
+
+        # Interior vertical mullions + upper transom bar
+        mw = 40.0
+        for mi in range(1, max(1, mullions) + 1):
+            ms = w * mi / (max(1, mullions) + 1)
+            self._oriented_bar(x1, y1, ux, uy, nx, ny, ms - mw / 2.0, ms + mw / 2.0, -fd * 0.75, fd * 0.75, z0 + frame_w, h - 2.0 * frame_w, frame_layer, frame_color)
+        if transom_ratio > 0.1 and h >= 1200.0:
+            zt = z0 + h * transom_ratio
+            self._oriented_bar(x1, y1, ux, uy, nx, ny, frame_w, w - frame_w, -fd * 0.75, fd * 0.75, zt - mw / 2.0, mw, frame_layer, frame_color)
+
+        # Recessed glazing panel inside the 3D frame
+        self._oriented_bar(x1, y1, ux, uy, nx, ny, frame_w, w - frame_w, -15.0, 15.0, z0 + frame_w, h - 2.0 * frame_w, glass_layer, glass_color)
 
     def build_and_verify(
         self,

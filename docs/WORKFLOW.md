@@ -68,14 +68,15 @@ from engine import UniversalFallbackCompiler
 
 res = UniversalFallbackCompiler().compile_project(ir, out_dir="outputs/universal_ac1027", build_pdf=True)
 ```
-- Solves 100% watertight boolean walls (`WallNetwork`), automatically cuts stairwell shafts out of upper floor slabs via `floor.slab_with_stair_cutouts()`, embeds per-floor 3D ACIS `Solid3d` walls/slabs/columns/stairs inside every single floor DWG, builds `00_三维总装模型.dwg`, and plots the merged GB/T 50001 A3 monochrome vector PDF booklet via headless `accoreconsole.exe`.
+- Solves 100% watertight boolean walls (`WallNetwork`), automatically cuts stairwell shafts out of upper floor slabs via `floor.slab_with_stair_cutouts()`, embeds full-height per-floor 3D ACIS `Solid3d` walls, slabs, columns, stairs, **3D framed doors (`ArchModel3D.door_3d`: frame + ajar/closed leaves + handles)**, and **3D framed windows (`ArchModel3D.window_3d`: 4-sided frame + mullions + transom + recessed glass)** inside every single floor DWG, builds `00_三维总装模型.dwg`, and plots the merged GB/T 50001 A3 monochrome vector PDF booklet via headless `accoreconsole.exe`.
 
-### Stage 4: Mandatory Room-Level Crop QA + 360° 3D Quality Gate
+### Stage 4: Mandatory 3D Doorway Close-Up, Dark-Canvas CAD Color & Room-Level QA Gate
 Before delivering any drawing set:
-1. Render **every PDF page** at 180 DPI via `pymupdf` AND inspect zoomed **room/stairwell/entry crops** for:
+1. **Dark-Canvas CAD Color Parity**: Render clean DXFs on a `#212830` dark background with true AutoCAD ACI colors and compare side-by-side against the reference CAD screenshots (`WALL`/`COL` hollow=White, `AXIS`=Red, `WINDOW`/`DOOR`/`STAIR`=Yellow, `DIM`/curtain-wall glass=Green, `WC`=Magenta, section handrails=Cyan).
+2. **Monochrome PDF + Zoomed Room Crops**: Render **every PDF page** at 180 DPI via `pymupdf` AND inspect zoomed **room/stairwell/entry crops** for:
    - Zero unclosed wall corners or T-joint seams
    - Exact column count & placement
    - Exact door hinge & swing arc direction
    - Exact 1F -> 2F -> 3F staircase run direction & stairwell cutouts
    - Zero text/dimension overlaps, zero `???` tofu glyphs, zero `标题栏` collisions
-2. Render **all 6 real AutoCAD 3D angles** (`SW`, `SE`, `NE`, `NW`, `South`, `West`) plus each individual floor cutaway (`01_3d`..`04_3d`) to verify zero floating slabs, zero sealed stairwells, and complete 2D↔3D alignment.
+3. **360° 3D + Close-Up Doorway Cutaway**: Render **all 6 real AutoCAD 3D angles** (`SW`, `SE`, `NE`, `NW`, `South`, `West`), each individual floor cutaway (`01_3d`..`04_3d`), AND a **close-up 3D doorway/window zoom** to verify real 3D door frames/leaves/handles, 3D window mullions, zero floating slabs, and zero sealed stairwells.
