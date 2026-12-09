@@ -68,7 +68,7 @@ from engine import UniversalFallbackCompiler
 
 res = UniversalFallbackCompiler().compile_project(ir, out_dir="outputs/universal_ac1027", build_pdf=True)
 ```
-- Solves 100% watertight boolean walls (`WallNetwork`), automatically cuts stairwell shafts out of upper floor slabs via `floor.slab_with_stair_cutouts()`, embeds full-height per-floor 3D ACIS `Solid3d` walls, slabs, columns, stairs, **3D framed doors (`ArchModel3D.door_3d`: frame + ajar/closed leaves + handles)**, and **3D framed windows (`ArchModel3D.window_3d`: 4-sided frame + mullions + transom + recessed glass)** inside every single floor DWG, builds `00_三维总装模型.dwg`, and plots the merged GB/T 50001 A3 monochrome vector PDF booklet via headless `accoreconsole.exe`.
+- Solves 100% watertight boolean walls (`WallNetwork`), automatically cuts stairwell shafts out of upper floor slabs via `floor.slab_with_stair_cutouts()`, embeds full-height per-floor 3D ACIS `Solid3d` walls, slabs, columns, **3D straight & curved staircases (`ArchModel3D.curved_stair_3d`, including descending `下` flights on standalone upper/top floor DWGs)**, **3D balcony/void glass balustrades (`ArchModel3D.railing_3d`)**, **3D framed doors (`ArchModel3D.door_3d`)**, and **3D framed windows (`ArchModel3D.window_3d`)** inside every single floor DWG, builds `00_三维总装模型.dwg`, and plots the merged GB/T 50001 A3 monochrome vector PDF booklet via headless `accoreconsole.exe`.
 
 ### Stage 4: Mandatory 3D Doorway Close-Up, Dark-Canvas CAD Color & Room-Level QA Gate
 Before delivering any drawing set:

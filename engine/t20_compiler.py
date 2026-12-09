@@ -350,7 +350,14 @@ class UniversalFallbackCompiler:
             sheet.door_single(hx, hy, op.width(), closed_deg, ccw=ccw)
 
     @staticmethod
-    def _draw_stairwell_2d_and_3d(sheet: ArchSheet2D, m3d: ArchModel3D, st: StairwellSpec, floor: FloorSpec, z_off: float = 0.0):
+    def _draw_stairwell_2d_and_3d(
+        sheet: ArchSheet2D,
+        m3d: ArchModel3D,
+        st: StairwellSpec,
+        floor: FloorSpec,
+        z_off: float = 0.0,
+        prev_floor_h: float = 0.0,
+    ):
         x1, x2 = min(st.x1, st.x2), max(st.x1, st.x2)
         y1, y2 = min(st.y1, st.y2), max(st.y1, st.y2)
         # Draw stairwell perimeter & flights in 2D
@@ -382,18 +389,23 @@ class UniversalFallbackCompiler:
             sheet.line(dn_cx, run_y1 + 150.0, dn_cx, run_y2 - 150.0, "STAIR")
             sheet.text("下", dn_cx, (run_y1 + run_y2) / 2.0, h=240.0, layer="STAIR")
 
-        # 3D stepped flights + mid landing (only when has_up=True so top floor never extrudes stairs into roof!)
-        if st.has_up:
-            riser = floor.height / float(st.step_count)
+        # 3D stepped flights + mid landing + handrails:
+        #   - When has_up=True: emits ascending flight (z_off -> z_off + floor.height)
+        #   - When has_up=False and has_down=True and prev_floor_h > 0 (standalone top-floor DWG!):
+        #     emits descending flight (z_off - prev_floor_h -> z_off) so standalone top-floor DWGs NEVER have flat 2D stairs!
+        if st.has_up or (st.has_down and prev_floor_h > 0.0):
+            flight_h = floor.height if st.has_up else prev_floor_h
+            z_start = z_off if st.has_up else (z_off - prev_floor_h)
+            riser = flight_h / float(st.step_count)
             up_x1, up_x2 = (x1, x1 + fw) if st.up_flight_side == "west" else (x2 - fw, x2)
             ret_x1, ret_x2 = (x2 - fw, x2) if st.up_flight_side == "west" else (x1, x1 + fw)
             # First flight (0 -> H/2)
             for k in range(n_flight):
                 sy1 = run_y1 + k * dy if st.up_direction == "north" else run_y2 - (k + 1) * dy
                 sy2 = sy1 + dy
-                m3d.box(up_x1, sy1, up_x2, sy2, z_off + k * riser, riser + 120.0, "STAIR_3D", 32)
+                m3d.box(up_x1, sy1, up_x2, sy2, z_start + k * riser, riser + 120.0, "STAIR_3D", 32)
             # Mid landing at H/2
-            z_mid = z_off + n_flight * riser
+            z_mid = z_start + n_flight * riser
             ly1, ly2 = (land_y, y2) if st.up_direction == "north" else (y1, land_y)
             m3d.box(x1, ly1, x2, ly2, z_mid - 150.0, 150.0, "STAIR_3D", 32)
             # Second return flight (H/2 -> H)
@@ -445,11 +457,12 @@ class UniversalFallbackCompiler:
                 for sp in iter_polygons(slab_geom):
                     m3d.extrude_shapely(sp, z0 - floor.slab_thick, floor.slab_thick, "SLAB_3D", 8)
 
-            # Balconies + balustrades
+            # Balconies + full-height 3D balustrades (NEVER 2D-only balcony lines!)
             for b in floor.balconies:
                 if len(b.polygon) >= 3:
                     bp = Polygon(b.polygon).buffer(0)
                     m3d.extrude_shapely(bp, z0 - b.slab_thick, b.slab_thick, "BALC_3D", 252)
+                    m3d.railing_3d(list(b.polygon) + [b.polygon[0]], z0, height=b.railing_height)
 
         # 3. Openings (2D + FULL 3D ACIS frames/leaves/mullions!), Columns, Stairwells, Balconies, Grid Axes & Rooms
         for op in floor.openings:
@@ -489,12 +502,17 @@ class UniversalFallbackCompiler:
                 for m3d, z0 in targets:
                     m3d.cylinder(c.cx, c.cy, z0, c.radius, c.height or floor.height, "COL_3D", 1)
 
+        prev_h = 0.0
+        for f_prev in ir.floors:
+            if f_prev.floor_index == floor.floor_index - 1:
+                prev_h = f_prev.height
+                break
         for st in floor.stairwells:
-            self._draw_stairwell_2d_and_3d(sheet, m3d_local, st, floor, z_off=0.0)
-            if m3d_master is not None:
-                # Emit 3D stair steps into master model too
+            self._draw_stairwell_2d_and_3d(sheet, m3d_local, st, floor, z_off=0.0, prev_floor_h=prev_h)
+            if m3d_master is not None and st.has_up:
+                # Emit ascending 3D stair steps into master model once per inter-floor transition
                 dummy = ArchSheet2D()
-                self._draw_stairwell_2d_and_3d(dummy, m3d_master, st, floor, z_off=floor.z_base)
+                self._draw_stairwell_2d_and_3d(dummy, m3d_master, st, floor, z_off=floor.z_base, prev_floor_h=0.0)
 
         for b in floor.balconies:
             if len(b.polygon) >= 3:

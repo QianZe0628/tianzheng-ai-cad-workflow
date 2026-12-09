@@ -1070,6 +1070,99 @@ class ArchModel3D:
         # Recessed glazing panel inside the 3D frame
         self._oriented_bar(x1, y1, ux, uy, nx, ny, frame_w, w - frame_w, -15.0, 15.0, z0 + frame_w, h - 2.0 * frame_w, glass_layer, glass_color)
 
+    def railing_3d(
+        self,
+        pts: Sequence[tuple[float, float]],
+        z_base: float,
+        height: float = 1050.0,
+        post_spacing: float = 1200.0,
+        with_glass: bool = True,
+        layer: str = "BALC_3D",
+        glass_layer: str = "WINDOW_3D",
+        rail_color: int = 2,
+        glass_color: int = 4,
+    ):
+        """Build a genuine 3D architectural balustrade/railing (curb + vertical posts + glass infill + top handrail)
+        along any straight or curved polyline so balcony/void railings NEVER stay flat 2D lines in 3D view!"""
+        if len(pts) < 2 or height < 300.0:
+            return
+        curb_h = 90.0
+        rail_h = 55.0
+        for i in range(len(pts) - 1):
+            x1, y1 = pts[i]
+            x2, y2 = pts[i + 1]
+            seg_len = math.hypot(x2 - x1, y2 - y1)
+            if seg_len < 15.0:
+                continue
+            ux, uy = (x2 - x1) / seg_len, (y2 - y1) / seg_len
+            nx, ny = -uy, ux
+            # Bottom curb & top handrail bar
+            self._oriented_bar(x1, y1, ux, uy, nx, ny, 0.0, seg_len, -45.0, 45.0, z_base, curb_h, layer, 7)
+            self._oriented_bar(x1, y1, ux, uy, nx, ny, 0.0, seg_len, -35.0, 35.0, z_base + height - rail_h, rail_h, layer, rail_color)
+            self._oriented_bar(x1, y1, ux, uy, nx, ny, 0.0, seg_len, -22.0, 22.0, z_base + height - 180.0, 30.0, layer, rail_color)
+            # Tempered glass infill panel
+            if with_glass:
+                self._oriented_bar(x1, y1, ux, uy, nx, ny, 20.0, max(25.0, seg_len - 20.0), -10.0, 10.0, z_base + curb_h, height - curb_h - rail_h, glass_layer, glass_color)
+            # Vertical posts along segment
+            n_posts = max(1, int(round(seg_len / max(300.0, post_spacing))))
+            for k in range(n_posts + 1):
+                if i > 0 and k == 0:
+                    continue
+                px = x1 + ux * (seg_len * k / n_posts)
+                py = y1 + uy * (seg_len * k / n_posts)
+                self.box(px - 28.0, py - 28.0, px + 28.0, py + 28.0, z_base + curb_h, height - curb_h - rail_h, layer, rail_color)
+
+    def curved_stair_3d(
+        self,
+        cx: float, cy: float,
+        r_in: float, r_out: float,
+        a_start_deg: float, a_end_deg: float,
+        z_bot: float, total_rise: float,
+        n_steps: int = 24,
+        railing_h: float = 950.0,
+        layer: str = "STAIR_3D",
+        rail_layer: str = "BALC_3D",
+        step_color: int = 32,
+        rail_color: int = 2,
+    ):
+        """Build a genuine 3D radial curved staircase with stepped wedge treads + inner & outer 3D handrails & balusters!"""
+        if n_steps < 2 or abs(total_rise) < 100.0:
+            return
+        riser = total_rise / float(n_steps)
+        for k in range(n_steps):
+            a1 = math.radians(a_start_deg + (a_end_deg - a_start_deg) * (k / n_steps))
+            a2 = math.radians(a_start_deg + (a_end_deg - a_start_deg) * ((k + 1) / n_steps))
+            quad = [
+                (cx + r_in * math.cos(a1), cy + r_in * math.sin(a1)),
+                (cx + r_out * math.cos(a1), cy + r_out * math.sin(a1)),
+                (cx + r_out * math.cos(a2), cy + r_out * math.sin(a2)),
+                (cx + r_in * math.cos(a2), cy + r_in * math.sin(a2)),
+            ]
+            step_z = z_bot + k * riser
+            self.extrude_poly(quad, step_z, abs(riser) + 160.0, layer, step_color)
+            # Inner & outer 3D curved handrail segments + vertical balusters on every step!
+            if railing_h > 200.0:
+                for rr in (r_in + 55.0, r_out - 55.0):
+                    p1x, p1y = cx + rr * math.cos(a1), cy + rr * math.sin(a1)
+                    p2x, p2y = cx + rr * math.cos(a2), cy + rr * math.sin(a2)
+                    # Vertical baluster post
+                    self.box(p1x - 24.0, p1y - 24.0, p1x + 24.0, p1y + 24.0, step_z + abs(riser), railing_h, rail_layer, rail_color)
+                    # Top handrail segment + intermediate guard bar
+                    dx, dy = p2x - p1x, p2y - p1y
+                    sl = math.hypot(dx, dy)
+                    if sl > 10.0:
+                        ux, uy = dx / sl, dy / sl
+                        nx, ny = -uy, ux
+                        zr = step_z + abs(riser) + railing_h
+                        self._oriented_bar(p1x, p1y, ux, uy, nx, ny, 0.0, sl, -32.0, 32.0, zr - 50.0, 65.0, rail_layer, rail_color)
+                        self._oriented_bar(p1x, p1y, ux, uy, nx, ny, 0.0, sl, -18.0, 18.0, zr - 420.0, 30.0, rail_layer, rail_color)
+        # Final end baluster posts at top of curve
+        if railing_h > 200.0:
+            ae = math.radians(a_end_deg)
+            for rr in (r_in + 55.0, r_out - 55.0):
+                px, py = cx + rr * math.cos(ae), cy + rr * math.sin(ae)
+                self.box(px - 24.0, py - 24.0, px + 24.0, py + 24.0, z_bot + total_rise, railing_h, rail_layer, rail_color)
+
     def build_and_verify(
         self,
         out_dwg: str,

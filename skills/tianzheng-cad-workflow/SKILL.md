@@ -3,7 +3,7 @@ name: tianzheng-cad-workflow
 description: Use when generating, editing, troubleshooting, or plotting Tianzheng T20/T30 or AutoCAD architectural CAD drawings (2D floor plans, elevations, sections, 3D BIM models, or GB/T 50001 A3 monochrome vector PDFs), or when resolving unclosed wall corners, staircase floor mismatches, T20/T30 version incompatibilities, font tofu glyphs, or GUI-blocking CAD automation.
 ---
 
-# Tianzheng T20-First Architectural CAD Workflow (v0.6.1)
+# Tianzheng T20-First Architectural CAD Workflow (v0.6.2)
 
 ## Overview
 
@@ -50,17 +50,20 @@ print(ir.render_preflight_checklist())  # Confirm door swings & stair up/down si
 1. **One-time T20 prototype extraction**: In Tianzheng T20, open any drawing containing one clean wall, opening, column, stair, balcony, slab, and roof, then run command **`TZAIGENPROTO`** (or `client.extract_prototypes()`). This writes `prototypes/unit_*.dwg` in native T20 `AC1027` format so Side-DB cloning works with **zero modal dialogs**.
 2. **Compile from `BuildingIR`**:
    - **Native T20 path**: `T20NativeCompiler(tz.connect_t20(), strategy="side_db").compile_project(ir, out_dir, plot_pdf=True)` -> outputs per-floor `AC1027` DWGs + `楼层表_manifest.json` (import straight into T20 `工程管理 -> 楼层表` for automatic 3D building, elevations & sections!).
-   - **Headless fallback path**: `UniversalFallbackCompiler().compile_project(ir, out_dir, build_pdf=True)` -> solves watertight `WallNetwork`, automatically subtracts stairwells via `floor.slab_with_stair_cutouts()`, emits **full-height 3D ACIS `Solid3d` doors (`ArchModel3D.door_3d`: 3-sided frame + ajar/closed leaves + handles) AND 3D framed windows (`ArchModel3D.window_3d`: 4-sided frame + mullions + transom + recessed glass)** inside every single floor DWG, and builds `00_三维总装模型.dwg` + A3 PDF booklet.
+   - **Headless fallback path**: `UniversalFallbackCompiler().compile_project(ir, out_dir, build_pdf=True)` -> solves watertight `WallNetwork`, automatically subtracts stairwells via `floor.slab_with_stair_cutouts()`, emits **full-height 3D ACIS `Solid3d` doors (`ArchModel3D.door_3d`), 3D framed windows (`ArchModel3D.window_3d`), 3D balcony/void railings (`ArchModel3D.railing_3d`), and 3D straight/curved staircases (`ArchModel3D.curved_stair_3d` — including descending `下` flights at `Z = -prev_h .. 0` inside standalone upper/top floor DWGs!)**, and builds `00_三维总装模型.dwg` + A3 PDF booklet.
 
-### Stage 3: Mandatory 3D Opening Completeness, CAD Color Parity & Close-Up Visual QA
+### Stage 3: Mandatory Zero-2D-Orphan 3D Completeness, CAD Color Parity & Close-Up Visual QA
 
-Full-sheet monochrome thumbnails hide flat 2D-only doors, wrong CAD dark-canvas layer colors, and subtle swing defects. Before claiming completion:
-1. **3D Opening Completeness (ZERO 2D-Only Doorways)**: NEVER leave empty 3D wall cutouts with only a flat 2D yellow arc on `Z=0`. Every door (`M1`–`M4`) MUST have `ArchModel3D.door_3d()` (full-height frame + leaf/leaves matching exact 2D swing direction + handles) and every window MUST have `ArchModel3D.window_3d()` (4-sided frame + mullions + transom + glass).
+Full-sheet monochrome thumbnails hide flat 2D-only doors, missing 3D descending stairs or void railings on standalone floor DWGs, wrong CAD dark-canvas layer colors, and subtle swing defects. Before claiming completion:
+1. **Zero-2D-Orphan 3D Completeness Law (ALL Architectural Elements Have Real 3D Height)**:
+   - **Doors & Windows**: NEVER leave empty 3D wall cutouts with only a flat 2D yellow arc on `Z=0`. Every door MUST use `ArchModel3D.door_3d()` (frame + leaves matching exact 2D swing + handles) and every window MUST use `ArchModel3D.window_3d()` (4-sided frame + mullions + transom + recessed glass).
+   - **Ascending AND Descending Staircases in Standalone Floor DWGs**: Every straight or curved staircase drawn in 2D plan MUST have full 3D treads + 3D handrails/balusters (`ArchModel3D.curved_stair_3d()`). Critically, if a staircase on an upper/top floor DWG only connects **DOWN** (`下24步`, e.g., 2F double-height lobby curved stair or top-floor stairwell), emit its descending 3D flight at `Z = -prev_floor_h .. 0` into that standalone floor's `m3d_local` (while avoiding double-emission into `m3d_master`) so opening that floor DWG alone NEVER shows a flat 2D-only staircase!
+   - **Balcony & Double-Height Void Railings (`挑空/阳台栏杆`)**: Every balcony or atrium void railing drawn in 2D MUST emit a real `1050mm` 3D balustrade via `ArchModel3D.railing_3d()` (curb + posts + glass infill + top handrail), stopping cleanly at staircase entry openings so no rail blocks circulation.
 2. **Dark-Canvas CAD ACI Color Fidelity**: When reproducing a reference CAD screenshot, match its AutoCAD ACI layer colors (typically `WALL`/`COL` hollow = `7` White, `AXIS` = `1` Red, `WINDOW`/`DOOR`/`STAIR` = `2` Yellow, `DIM`/`AXIS_BUBBLE`/curtain-wall glass = `3` Green, `WC_FIXTURE` = `6` Magenta, section stair rails = `4` Cyan, text/numbers = `7` White), AND verify via a dark-canvas (`#212830`) true-ACI render alongside the monochrome A3 PDF.
-3. **Room-Level 2D Crops + Close-Up 3D Doorway Cutaway + 6-Angle 3D QA**:
+3. **Room-Level 2D Crops + Close-Up 3D Cutaways + 6-Angle 3D QA**:
    - Inspect zoomed **2D room/stairwell/entry crops** (180+ DPI) for exact column count, door hinge & swing arc, 1F→2F→3F stair continuity, 3-tier dimensions, and zero `???` tofu glyphs.
-   - Inspect **all 6 3D Hidden-line angles** (`SW`, `SE`, `NE`, `NW`, `South`, `West`), each single-floor 3D cutaway, AND at least one **close-up 3D doorway/window zoom render** proving real 3D door height and frames!
-4. **Lock-Safe Output Handling**: If the user currently has an older `.dwg` open in AutoCAD (`PermissionError`), automatically route the entire refreshed build into a clean sibling folder (e.g. `outputs_v2/`) instead of crashing or producing mixed old/new sheets.
+   - Inspect **all 6 3D Hidden-line angles** (`SW`, `SE`, `NE`, `NW`, `South`, `West`), each single-floor 3D cutaway, AND **close-up 3D zooms of BOTH doorways/windows AND upper-floor stairs/void railings** proving zero flat 2D-only components!
+4. **Lock-Safe Output Handling**: If the user currently has an older `.dwg` open in AutoCAD (`PermissionError`), automatically route the entire refreshed build into the next unlocked sibling folder (`outputs_v2/`, `outputs_v3/`, ...) instead of crashing or producing mixed old/new sheets.
 
 ## Quick Reference
 
@@ -82,6 +85,7 @@ Full-sheet monochrome thumbnails hide flat 2D-only doors, wrong CAD dark-canvas 
 | 2F/3F staircase flight reversed or upper slab covers stairwell | Floor plans & 3D slabs authored separately without shaft linkage | Define `StairwellSpec` in `BuildingIR`; `ir.validate()` enforces cross-floor shaft IoU & `slab_with_stair_cutouts()` cuts the slab automatically |
 | Single floor DWG (`03_3F.dwg`) is flat (`Z=0`) in 3D view | 3D solids placed only in master model `00` | Embed floor `ArchModel3D` inside every floor DWG (or use T20 native `TDbWall` with `Height`) |
 | Doors stay flat 2D arcs with no height in 3D view; windows are bare blue glass panes | Only wall cutouts & bare glass boxes emitted without 3D door/window solids | Always emit `ArchModel3D.door_3d()` (frame + leaves + handles) & `ArchModel3D.window_3d()` (4-sided frame + mullions + transom + glass) and check close-up 3D doorway renders |
+| Descending stairs (`下24步`) or void/balcony railings (`挑空栏杆`) appear flat 2D on standalone 2F/3F DWGs | 3D stairs only emitted on the lower ascending floor (`1F`), and railings left as 2D polylines | Emit descending 3D stair (`Z = -prev_h .. 0`) via `curved_stair_3d()` into `m3d_local` (not duplicated in `m3d_master`) + emit `ArchModel3D.railing_3d()` for all balcony/void railings |
 | DWG colors look wrong vs reference CAD screenshot (e.g. solid red columns, green doors) | Generic layer colors used instead of matching reference ACI palette | Match reference ACI layers (`WALL`/`COL` hollow=`7`, `AXIS`=`1`, `WINDOW`/`DOOR`/`STAIR`=`2`, `DIM`/`AXIS_BUBBLE`=`3`, `WC`=`6`, section rail=`4`) and verify via dark-canvas preview |
 | Modal dialog blocks scripted `TOpening` / `TRStair` / `TExplode` | Interactive Tianzheng commands open modal UI panels | Run `TZAIGENPROTO` once, then place via `bg_clone_objects` + COM properties (zero dialogs!) |
 | Chinese labels render as `???` in PDF | Default `Standard` style uses SHX without bigfont | Set `Standard` and `GB_FS` to `simfang.ttf` (`FangSong`, charset `134`, XScale `0.78`) |
