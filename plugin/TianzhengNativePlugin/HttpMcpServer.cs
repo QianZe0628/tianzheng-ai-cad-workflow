@@ -281,6 +281,9 @@ namespace TianzhengNativePlugin
                 case "bg_draw": return SideDbEngine.BatchDraw(args);
                 case "bg_clone_walls": return SideDbEngine.CloneWallsFromTemplate(args);
                 case "bg_clone_objects": return SideDbEngine.CloneObjectsFromPrototype(args);
+                case "bg_create_slab_or_roof": return NativeTianzhengOps.CreateSlabOrRoof(args);
+                case "bg_merge_dwg": return SideDbEngine.MergeDwg(args);
+                case "set_column_section": return NativeTianzhengOps.SetColumnSection(args);
                 case "bind_openings_to_walls": return WallOpeningBinder.Bind(args);
                 case "bg_set_view_3d": return SideDbEngine.SetView3D(args);
                 case "bg_inspect": return SideDbEngine.Inspect(args);
@@ -375,12 +378,18 @@ namespace TianzhengNativePlugin
                         { "usage", new Dictionary<string, object> { { "type", "string" } } },
                         { "background", BgProp() }
                     }, new[] { "walls" }),
-                ToolDef("create_slab_or_roof", "Create Tianzheng slab or slope roof.",
+                ToolDef("create_slab_or_roof", "Create native Tianzheng TDbSlab or TDbSlopeRoof directly via tch_kernal.arx (zero Editor.Command, supports holes).",
                     new Dictionary<string, object> {
+                        { "session_id", new Dictionary<string, object> { { "type", "string" } } },
                         { "kind", new Dictionary<string, object> { { "type", "string" } } },
                         { "points", new Dictionary<string, object> { { "type", "array" } } },
+                        { "holes", new Dictionary<string, object> { { "type", "array" } } },
                         { "elevation", new Dictionary<string, object> { { "type", "number" } } },
                         { "thickness", new Dictionary<string, object> { { "type", "number" } } },
+                        { "slope_angle", new Dictionary<string, object> { { "type", "number" } } },
+                        { "eaves", new Dictionary<string, object> { { "type", "number" } } },
+                        { "layer", new Dictionary<string, object> { { "type", "string" } } },
+                        { "color", new Dictionary<string, object> { { "type", "integer" } } },
                         { "background", BgProp() }
                     }, new[] { "kind", "points" }),
                 ToolDef("batch_draw_primitives", "Batch draw native AutoCAD lines, circles, texts.",
@@ -460,11 +469,46 @@ namespace TianzhengNativePlugin
                         { "filter_class", new Dictionary<string, object> { { "type", "string" } } },
                         { "instances", new Dictionary<string, object> { { "type", "array" } } }
                     }, new[] { "session_id", "instances" }),
-                ToolDef("bind_openings_to_walls", "Bind floating TDbOpening clones onto their host TDbWall by calling the native TDbWall::AddOpeningId / TDbOpening::AddLinkOpeningId, so the wall actually cuts the hole.",
+                ToolDef("bind_openings_to_walls", "Bind floating TDbOpening clones onto their host TDbWall by calling the native TDbWall::AddOpeningId / TDbOpening::AddLinkOpeningId, so the wall actually cuts the hole. Supports active doc or Side-DB session_id.",
                     new Dictionary<string, object> {
+                        { "session_id", new Dictionary<string, object> { { "type", "string" } } },
                         { "tolerance", new Dictionary<string, object> { { "type", "number" }, { "description", "max distance (mm) from opening centre to wall axis; default 260" } } },
                         { "dry_run", new Dictionary<string, object> { { "type", "boolean" }, { "description", "only report what would be bound" } } }
                     }, null),
+                ToolDef("set_column_section", "Resize native TDbColumn cross-section (Width/Deep or Diameter, plus Height/Elevation) via direct TColumnData::SetOutlinePoly. Survives SaveAs + reopen! Works on active doc or Side-DB session_id.",
+                    new Dictionary<string, object> {
+                        { "session_id", new Dictionary<string, object> { { "type", "string" } } },
+                        { "handles", new Dictionary<string, object> { { "type", "array" } } },
+                        { "updates", new Dictionary<string, object> { { "type", "array" } } },
+                        { "width", new Dictionary<string, object> { { "type", "number" } } },
+                        { "depth", new Dictionary<string, object> { { "type", "number" } } },
+                        { "deep", new Dictionary<string, object> { { "type", "number" } } },
+                        { "diameter", new Dictionary<string, object> { { "type", "number" } } },
+                        { "height", new Dictionary<string, object> { { "type", "number" } } },
+                        { "elevation", new Dictionary<string, object> { { "type", "number" } } }
+                    }, null),
+                ToolDef("bg_create_slab_or_roof", "Create native Tianzheng TDbSlab or TDbSlopeRoof directly inside an off-screen Side Database (zero UI, zero Editor.Command, supports holes).",
+                    new Dictionary<string, object> {
+                        { "session_id", new Dictionary<string, object> { { "type", "string" } } },
+                        { "kind", new Dictionary<string, object> { { "type", "string" } } },
+                        { "points", new Dictionary<string, object> { { "type", "array" } } },
+                        { "holes", new Dictionary<string, object> { { "type", "array" } } },
+                        { "elevation", new Dictionary<string, object> { { "type", "number" } } },
+                        { "thickness", new Dictionary<string, object> { { "type", "number" } } },
+                        { "slope_angle", new Dictionary<string, object> { { "type", "number" } } },
+                        { "eaves", new Dictionary<string, object> { { "type", "number" } } },
+                        { "layer", new Dictionary<string, object> { { "type", "string" } } },
+                        { "color", new Dictionary<string, object> { { "type", "integer" } } }
+                    }, new[] { "session_id", "kind", "points" }),
+                ToolDef("bg_merge_dwg", "Merge filtered entities/layers (e.g. axes, dimensions, room labels, schedules) from a source DWG into an off-screen Side Database session.",
+                    new Dictionary<string, object> {
+                        { "session_id", new Dictionary<string, object> { { "type", "string" } } },
+                        { "source_dwg", new Dictionary<string, object> { { "type", "string" } } },
+                        { "include_layers", new Dictionary<string, object> { { "type", "array" } } },
+                        { "exclude_layers", new Dictionary<string, object> { { "type", "array" } } },
+                        { "exclude_tianzheng", new Dictionary<string, object> { { "type", "boolean" } } },
+                        { "exclude_3d", new Dictionary<string, object> { { "type", "boolean" } } }
+                    }, new[] { "session_id", "source_dwg" }),
                 ToolDef("bg_set_view_3d", "Set 3D isometric view & visual style directly inside an off-screen Side Database.",
                     new Dictionary<string, object> {
                         { "session_id", new Dictionary<string, object> { { "type", "string" } } },

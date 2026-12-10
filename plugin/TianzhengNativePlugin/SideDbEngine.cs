@@ -45,6 +45,57 @@ namespace TianzhengNativePlugin
             return sess;
         }
 
+        public static Database GetSessionDatabase(string sid)
+        {
+            if (string.IsNullOrWhiteSpace(sid))
+                throw new ArgumentException("session_id is required.");
+            SideSession sess;
+            if (!_sessions.TryGetValue(sid, out sess) || sess.Db == null || sess.Db.IsDisposed)
+                throw new InvalidOperationException("Background session not found or already closed: " + sid);
+            return sess.Db;
+        }
+
+        private static bool TrySetSideComProp(object comObj, string propName, object rawValue, out string err)
+        {
+            err = null;
+            if (comObj == null) { err = "AcadObject is null"; return false; }
+            object[] attempts;
+            if (rawValue is bool)
+                attempts = new object[] { rawValue, ((bool)rawValue) ? 1 : 0 };
+            else if (rawValue is string)
+            {
+                double d;
+                if (double.TryParse((string)rawValue, out d))
+                    attempts = new object[] { rawValue, d, (int)Math.Round(d) };
+                else
+                    attempts = new object[] { rawValue };
+            }
+            else if (rawValue is int || rawValue is long || rawValue is decimal || rawValue is double || rawValue is float)
+            {
+                double d = Convert.ToDouble(rawValue);
+                attempts = new object[] { d, (int)Math.Round(d), (short)Math.Round(d), Convert.ToString(rawValue) };
+            }
+            else
+                attempts = new object[] { rawValue };
+
+            Exception lastEx = null;
+            Type ct = comObj.GetType();
+            foreach (object candidate in attempts)
+            {
+                try
+                {
+                    ct.InvokeMember(propName, BindingFlags.SetProperty, null, comObj, new[] { candidate });
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    lastEx = ex.InnerException != null ? ex.InnerException : ex;
+                }
+            }
+            err = lastEx != null ? lastEx.Message : "COM InvokeMember failed";
+            return false;
+        }
+
         private static void EnsureLayer(Database db, Transaction tr, string layerName, short colorIndex)
         {
             if (string.IsNullOrWhiteSpace(layerName)) return;
@@ -520,7 +571,6 @@ namespace TianzhengNativePlugin
                         // ---- OPTIMIZED: single transaction for the whole batch ----
                         // Was: one StartTransaction()/Commit() per wall (dominant cost).
                         // Now: all clones + grips + COM writes inside ONE transaction.
-                        var comTypeCache = new Dictionary<string, System.Reflection.PropertyInfo[]>();
                         using (Transaction tr = dstDb.TransactionManager.StartTransaction())
                         {
                             foreach (object obj in segs)
@@ -586,43 +636,28 @@ namespace TianzhengNativePlugin
                                 if (Math.Abs(elevation) > 0.1)
                                     ent.TransformBy(Matrix3d.Displacement(new Vector3d(0, 0, elevation)));
 
-                                // COM properties: cached PropertyInfo instead of string lookup per call
+                                // COM properties via InvokeMember (System.__ComObject returns empty GetProperties!)
                                 try
                                 {
                                     object comObj = ent.AcadObject;
                                     if (comObj != null)
                                     {
-                                        Type ct = comObj.GetType();
-                                        string key = ct.AssemblyQualifiedName ?? ct.FullName ?? "?";
-                                        System.Reflection.PropertyInfo[] props;
-                                        if (!comTypeCache.TryGetValue(key, out props))
-                                        {
-                                            props = ct.GetProperties(
-                                                System.Reflection.BindingFlags.Public |
-                                                System.Reflection.BindingFlags.Instance);
-                                            comTypeCache[key] = props;
-                                        }
-                                        System.Reflection.PropertyInfo piHeight = null, piLW = null, piRW = null, piUsage = null;
-                                        for (int pi = 0; pi < props.Length; pi++)
-                                        {
-                                            string pn = props[pi].Name;
-                                            if (pn == "Height") piHeight = props[pi];
-                                            else if (pn == "LeftWidth") piLW = props[pi];
-                                            else if (pn == "RightWidth") piRW = props[pi];
-                                            else if (pn == "Usage") piUsage = props[pi];
-                                        }
                                         double half = thickness / 2.0;
-                                        if (piHeight != null && piHeight.CanWrite) piHeight.SetValue(comObj, height, null);
-                                        if (piLW != null && piLW.CanWrite) piLW.SetValue(comObj, half, null);
-                                        if (piRW != null && piRW.CanWrite) piRW.SetValue(comObj, half, null);
-                                        if (!string.IsNullOrWhiteSpace(usage) && piUsage != null && piUsage.CanWrite)
-                                            piUsage.SetValue(comObj, usage, null);
+                                        string cerr;
+                                        TrySetSideComProp(comObj, "Height", height, out cerr);
+                                        TrySetSideComProp(comObj, "LeftWidth", half, out cerr);
+                                        TrySetSideComProp(comObj, "RightWidth", half, out cerr);
+                                        if (Math.Abs(elevation) > 0.1)
+                                            TrySetSideComProp(comObj, "Elevation", elevation, out cerr);
+                                        if (!string.IsNullOrWhiteSpace(usage))
+                                            TrySetSideComProp(comObj, "Usage", usage, out cerr);
                                     }
                                 }
                                 catch (Exception cex)
                                 {
                                     if (errors.Count < 3) errors.Add("COM(side-db): " + cex.Message);
                                 }
+                                try { ent.RecordGraphicsModified(true); } catch { }
                                 created++;
                             }
                             tr.Commit();
@@ -806,7 +841,80 @@ namespace TianzhengNativePlugin
                                 Entity ent = tr.GetObject(newId, OpenMode.ForWrite) as Entity;
                                 if (ent != null)
                                 {
-                                    // Apply COM properties first (Width/Height/StairHeight/StepNum/Diameter/etc.)
+                                    string entClass = ent.GetRXClass().Name;
+                                    bool isColumn = entClass.IndexOf("TDbColumn", StringComparison.OrdinalIgnoreCase) >= 0;
+                                    bool isOpening = entClass.IndexOf("TDbOpening", StringComparison.OrdinalIgnoreCase) >= 0;
+
+                                    // For TDbOpening, intercept native Kind / Quadrant / ClearStyle2d / ClearStyle3d
+                                    // so a single prototype can become a native Window (Kind=1), Door (Kind=0), or WallHole (Kind=2).
+                                    if (isOpening && props.Count > 0)
+                                    {
+                                        int? opKind = null, opQuad = null;
+                                        bool? clear2d = null, clear3d = null;
+                                        foreach (var kv in props)
+                                        {
+                                            if (string.Equals(kv.Key, "OpeningKind", StringComparison.OrdinalIgnoreCase) ||
+                                                string.Equals(kv.Key, "Kind", StringComparison.OrdinalIgnoreCase))
+                                                opKind = NativeTianzhengOps.ParseOpeningKind(kv.Value);
+                                            else if (string.Equals(kv.Key, "Quadrant", StringComparison.OrdinalIgnoreCase))
+                                                opQuad = Convert.ToInt32(kv.Value);
+                                            else if (string.Equals(kv.Key, "ClearStyle2d", StringComparison.OrdinalIgnoreCase))
+                                                clear2d = Convert.ToBoolean(kv.Value);
+                                            else if (string.Equals(kv.Key, "ClearStyle3d", StringComparison.OrdinalIgnoreCase))
+                                                clear3d = Convert.ToBoolean(kv.Value);
+                                        }
+                                        if (opKind.HasValue || opQuad.HasValue || clear2d.HasValue || clear3d.HasValue)
+                                        {
+                                            bool doC2 = clear2d.HasValue ? clear2d.Value : (opKind.HasValue && opKind.Value != 0);
+                                            bool doC3 = clear3d.HasValue ? clear3d.Value : (opKind.HasValue && opKind.Value != 0);
+                                            try
+                                            {
+                                                NativeTianzhengOps.ConfigureOpeningNative(ent, opKind, opQuad, doC2, doC3);
+                                            }
+                                            catch (Exception oex)
+                                            {
+                                                if (notes.Count < 8) notes.Add("NativeOp: " + oex.Message);
+                                            }
+                                        }
+                                    }
+
+                                    // For TDbColumn, intercept section properties (Width/Deep/Depth/Diameter/Height)
+                                    // and apply via direct native TColumnData::SetOutlinePoly instead of COM
+                                    // (COM put_Width/put_Deep on cloned columns corrupts geometry).
+                                    double? colElevOverride = null;
+                                    if (isColumn && props.Count > 0)
+                                    {
+                                        double? cw = null, cd = null, cdia = null, ch = null;
+                                        foreach (var kv in props)
+                                        {
+                                            if (string.Equals(kv.Key, "Width", StringComparison.OrdinalIgnoreCase) ||
+                                                string.Equals(kv.Key, "ColumnWidthB", StringComparison.OrdinalIgnoreCase))
+                                                cw = Convert.ToDouble(kv.Value);
+                                            else if (string.Equals(kv.Key, "Deep", StringComparison.OrdinalIgnoreCase) ||
+                                                     string.Equals(kv.Key, "Depth", StringComparison.OrdinalIgnoreCase) ||
+                                                     string.Equals(kv.Key, "ColumnHeightH", StringComparison.OrdinalIgnoreCase))
+                                                cd = Convert.ToDouble(kv.Value);
+                                            else if (string.Equals(kv.Key, "Diameter", StringComparison.OrdinalIgnoreCase))
+                                                cdia = Convert.ToDouble(kv.Value);
+                                            else if (string.Equals(kv.Key, "Height", StringComparison.OrdinalIgnoreCase))
+                                                ch = Convert.ToDouble(kv.Value);
+                                            else if (string.Equals(kv.Key, "Elevation", StringComparison.OrdinalIgnoreCase))
+                                                colElevOverride = Convert.ToDouble(kv.Value);
+                                        }
+                                        if (cw.HasValue || cd.HasValue || cdia.HasValue || ch.HasValue)
+                                        {
+                                            try
+                                            {
+                                                NativeTianzhengOps.ResizeColumnNative(ent, cw, cd, cdia, ch, null);
+                                            }
+                                            catch (Exception nex)
+                                            {
+                                                if (notes.Count < 8) notes.Add("NativeCol: " + nex.Message);
+                                            }
+                                        }
+                                    }
+
+                                    // Apply remaining COM properties (Height/StairHeight/StepNum/WinSill/Label/etc.)
                                     if (props.Count > 0)
                                     {
                                         try
@@ -816,38 +924,31 @@ namespace TianzhengNativePlugin
                                             {
                                                 foreach (var kv in props)
                                                 {
-                                                    // FIX: value must be boxed to the EXACT type the
-                                                    // COM property expects. Passing a raw object from
-                                                    // JSON caused misaligned values (e.g. Width wrote a
-                                                    // garbage huge number). Resolve the PropertyInfo and
-                                                    // convert accordingly.
-                                                    try
+                                                    if (isColumn && (
+                                                        string.Equals(kv.Key, "Width", StringComparison.OrdinalIgnoreCase) ||
+                                                        string.Equals(kv.Key, "Deep", StringComparison.OrdinalIgnoreCase) ||
+                                                        string.Equals(kv.Key, "Depth", StringComparison.OrdinalIgnoreCase) ||
+                                                        string.Equals(kv.Key, "Diameter", StringComparison.OrdinalIgnoreCase) ||
+                                                        string.Equals(kv.Key, "ColumnWidthB", StringComparison.OrdinalIgnoreCase) ||
+                                                        string.Equals(kv.Key, "ColumnHeightH", StringComparison.OrdinalIgnoreCase) ||
+                                                        string.Equals(kv.Key, "Height", StringComparison.OrdinalIgnoreCase) ||
+                                                        string.Equals(kv.Key, "Elevation", StringComparison.OrdinalIgnoreCase)))
                                                     {
-                                                        System.Reflection.PropertyInfo pi =
-                                                            comObj.GetType().GetProperty(kv.Key,
-                                                                BindingFlags.Public | BindingFlags.Instance);
-                                                        if (pi == null || !pi.CanWrite)
-                                                        {
-                                                            if (notes.Count < 8) notes.Add(kv.Key + ": no writable property");
-                                                            continue;
-                                                        }
-                                                        object boxed;
-                                                        Type pt = pi.PropertyType;
-                                                        if (pt == typeof(string))
-                                                            boxed = Convert.ToString(kv.Value);
-                                                        else if (pt == typeof(bool))
-                                                            boxed = Convert.ToBoolean(kv.Value);
-                                                        else if (pt == typeof(int))
-                                                            boxed = Convert.ToInt32(Convert.ToDouble(kv.Value));
-                                                        else if (pt == typeof(short))
-                                                            boxed = Convert.ToInt16(Convert.ToDouble(kv.Value));
-                                                        else
-                                                            boxed = Convert.ToDouble(kv.Value);
-                                                        pi.SetValue(comObj, boxed, null);
+                                                        continue;
                                                     }
-                                                    catch (Exception pex)
+                                                    if (isOpening && (
+                                                        string.Equals(kv.Key, "OpeningKind", StringComparison.OrdinalIgnoreCase) ||
+                                                        string.Equals(kv.Key, "Kind", StringComparison.OrdinalIgnoreCase) ||
+                                                        string.Equals(kv.Key, "Quadrant", StringComparison.OrdinalIgnoreCase) ||
+                                                        string.Equals(kv.Key, "ClearStyle2d", StringComparison.OrdinalIgnoreCase) ||
+                                                        string.Equals(kv.Key, "ClearStyle3d", StringComparison.OrdinalIgnoreCase)))
                                                     {
-                                                        if (notes.Count < 8) notes.Add(kv.Key + ": " + pex.Message);
+                                                        continue;
+                                                    }
+                                                    string cerr;
+                                                    if (!TrySetSideComProp(comObj, kv.Key, kv.Value, out cerr))
+                                                    {
+                                                        if (notes.Count < 8) notes.Add(kv.Key + ": " + cerr);
                                                     }
                                                 }
                                             }
@@ -858,11 +959,32 @@ namespace TianzhengNativePlugin
                                         }
                                     }
 
-                                    // Translate from prototype origin -> target (tx, ty, tz) and rotate around Z
-                                    ent.TransformBy(Matrix3d.Displacement(new Point3d(tx, ty, tz) - protoOrigin));
-                                    if (Math.Abs(rotDeg) > 1e-3)
+                                    // Translate from prototype origin -> target (tx, ty, tz) and rotate around Z.
+                                    // For TDbOpening, use exact TOpeningData.Location (+0x158) and Rotation (+0x188)
+                                    // so width/swing-arc changes NEVER shift the opening off its wall center!
+                                    Point3d opCurLoc;
+                                    if (isOpening && NativeTianzhengOps.TryGetOpeningLocation(ent, out opCurLoc))
                                     {
-                                        ent.TransformBy(Matrix3d.Rotation(rotDeg * Math.PI / 180.0, Vector3d.ZAxis, new Point3d(tx, ty, tz)));
+                                        double curRot = NativeTianzhengOps.GetOpeningRotation(ent);
+                                        ent.TransformBy(Matrix3d.Displacement(new Point3d(tx, ty, tz) - opCurLoc));
+                                        double deltaRad = (rotDeg * Math.PI / 180.0) - curRot;
+                                        if (Math.Abs(deltaRad) > 1e-5)
+                                        {
+                                            ent.TransformBy(Matrix3d.Rotation(deltaRad, Vector3d.ZAxis, new Point3d(tx, ty, tz)));
+                                        }
+                                    }
+                                    else
+                                    {
+                                        ent.TransformBy(Matrix3d.Displacement(new Point3d(tx, ty, tz) - protoOrigin));
+                                        if (Math.Abs(rotDeg) > 1e-3)
+                                        {
+                                            ent.TransformBy(Matrix3d.Rotation(rotDeg * Math.PI / 180.0, Vector3d.ZAxis, new Point3d(tx, ty, tz)));
+                                        }
+                                    }
+                                    if (isColumn && colElevOverride.HasValue)
+                                    {
+                                        try { NativeTianzhengOps.ResizeColumnNative(ent, null, null, null, null, colElevOverride.Value); }
+                                        catch (Exception nex) { if (notes.Count < 8) notes.Add("NativeColElev: " + nex.Message); }
                                     }
                                     created++;
                                 }
@@ -885,6 +1007,101 @@ namespace TianzhengNativePlugin
                     { "prototype_dwg", protoDwg },
                     { "created_objects", created },
                     { "notes", notes }
+                };
+            }, 30000);
+        }
+
+        // =========================================================================
+        // 3C. OFF-SCREEN MERGE FILTERED LAYERS/ENTITIES FROM ANOTHER DWG
+        //     Great for merging axes, dimensions, room labels, schedules from
+        //     CAD annotation DWGs into native Tianzheng Side-DB sessions!
+        // =========================================================================
+        public static Dictionary<string, object> MergeDwg(Dictionary<string, object> args)
+        {
+            SideSession sess = GetSession(args);
+            string sourceDwg = JsonHelper.GetString(args, "source_dwg", "");
+            var incLayersRaw = JsonHelper.GetList(args, "include_layers");
+            var excLayersRaw = JsonHelper.GetList(args, "exclude_layers");
+            bool excludeTianzheng = JsonHelper.GetBool(args, "exclude_tianzheng", true);
+            bool exclude3d = JsonHelper.GetBool(args, "exclude_3d", true);
+
+            if (string.IsNullOrWhiteSpace(sourceDwg) || !File.Exists(sourceDwg))
+                throw new ArgumentException("source_dwg not found: " + sourceDwg);
+
+            var incLayers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (object o in incLayersRaw) { string s = Convert.ToString(o); if (!string.IsNullOrWhiteSpace(s)) incLayers.Add(s.Trim()); }
+            var excLayers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (object o in excLayersRaw) { string s = Convert.ToString(o); if (!string.IsNullOrWhiteSpace(s)) excLayers.Add(s.Trim()); }
+
+            return (Dictionary<string, object>)CadDispatcher.InvokeOnIdle(() =>
+            {
+                Database prevDb = HostApplicationServices.WorkingDatabase;
+                Database dstDb = sess.Db;
+                int matched = 0, cloned = 0;
+                var layerCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+                try
+                {
+                    HostApplicationServices.WorkingDatabase = dstDb;
+                    using (var srcDb = new Database(false, true))
+                    {
+                        srcDb.ReadDwgFile(sourceDwg, FileOpenMode.OpenForReadAndAllShare, true, "");
+                        srcDb.CloseInput(true);
+
+                        var ids = new ObjectIdCollection();
+                        using (Transaction trSrc = srcDb.TransactionManager.StartTransaction())
+                        {
+                            BlockTable bt = (BlockTable)trSrc.GetObject(srcDb.BlockTableId, OpenMode.ForRead);
+                            BlockTableRecord ms = (BlockTableRecord)trSrc.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForRead);
+                            foreach (ObjectId id in ms)
+                            {
+                                if (id.IsErased) continue;
+                                Entity ent = trSrc.GetObject(id, OpenMode.ForRead) as Entity;
+                                if (ent == null) continue;
+                                string cls = ent.GetRXClass().Name;
+                                string lyr = ent.Layer ?? "0";
+                                if (excludeTianzheng && cls.StartsWith("TDb", StringComparison.OrdinalIgnoreCase)) continue;
+                                if (exclude3d && (lyr.EndsWith("_3D", StringComparison.OrdinalIgnoreCase) || cls == "AcDb3dSolid" || cls == "AcDbFace")) continue;
+                                if (incLayers.Count > 0 && !incLayers.Contains(lyr)) continue;
+                                if (excLayers.Count > 0 && excLayers.Contains(lyr)) continue;
+
+                                ids.Add(id);
+                                matched++;
+                                int c; layerCounts.TryGetValue(lyr, out c); layerCounts[lyr] = c + 1;
+                            }
+                            trSrc.Commit();
+                        }
+
+                        if (ids.Count > 0)
+                        {
+                            ObjectId dstMsId;
+                            using (Transaction tr = dstDb.TransactionManager.StartTransaction())
+                            {
+                                BlockTable bt = (BlockTable)tr.GetObject(dstDb.BlockTableId, OpenMode.ForRead);
+                                dstMsId = bt[BlockTableRecord.ModelSpace];
+                                tr.Commit();
+                            }
+                            var mapping = new IdMapping();
+                            srcDb.WblockCloneObjects(ids, dstMsId, mapping, DuplicateRecordCloning.Ignore, false);
+                            foreach (ObjectId id in ids)
+                                if (mapping.Contains(id)) cloned++;
+                        }
+                    }
+                }
+                finally
+                {
+                    if (prevDb != null && !prevDb.IsDisposed)
+                        HostApplicationServices.WorkingDatabase = prevDb;
+                }
+
+                return new Dictionary<string, object>
+                {
+                    { "ok", true },
+                    { "session_id", sess.Id },
+                    { "source_dwg", sourceDwg },
+                    { "matched", matched },
+                    { "cloned", cloned },
+                    { "layer_counts", layerCounts }
                 };
             }, 30000);
         }

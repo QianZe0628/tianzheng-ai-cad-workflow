@@ -126,6 +126,13 @@ namespace TianzhengNativePlugin
         private static bool TryOpeningCentre(Entity e, out double cx, out double cy)
         {
             cx = cy = 0;
+            Point3d loc;
+            if (NativeTianzhengOps.TryGetOpeningLocation(e, out loc))
+            {
+                cx = loc.X;
+                cy = loc.Y;
+                return true;
+            }
             double a, b, c, d;
             if (TryExtents(e, out a, out b, out c, out d))
             {
@@ -171,172 +178,200 @@ namespace TianzhengNativePlugin
         /// </summary>
         public static Dictionary<string, object> Bind(Dictionary<string, object> args)
         {
+            string sessionId = JsonHelper.GetString(args, "session_id", "");
             double tol = JsonHelper.GetDouble(args, "tolerance", 260.0);
             bool dryRun = JsonHelper.GetBool(args, "dry_run", false);
 
-            IntPtr hMod = GetModuleHandle("tch_kernal.arx");
-            if (hMod == IntPtr.Zero)
-                throw new InvalidOperationException("tch_kernal.arx is not loaded (is Tianzheng running?)");
-
-            IntPtr baseAddr = GetModuleImageBase("tch_kernal.arx");
-            if (baseAddr == IntPtr.Zero)
-                throw new InvalidOperationException("cannot resolve tch_kernal.arx image base");
-
-            IntPtr pAddOpening = baseAddr + RVA_AddOpeningId;
-            IntPtr pAddLink = baseAddr + RVA_AddLinkOpeningId;
-
-            Del_AddOpeningId fnAddOpening = (Del_AddOpeningId)Marshal.GetDelegateForFunctionPointer(
-                pAddOpening, typeof(Del_AddOpeningId));
-            Del_AddLinkOpeningId fnAddLink = (Del_AddLinkOpeningId)Marshal.GetDelegateForFunctionPointer(
-                pAddLink, typeof(Del_AddLinkOpeningId));
-
-            var walls = new List<Seg>();
-            var openings = new List<Op>();
-
-            Document doc = Application.DocumentManager.MdiActiveDocument;
-            Database db = doc.Database;
-
-            using (doc.LockDocument())
-            using (Transaction tr = db.TransactionManager.StartTransaction())
+            return (Dictionary<string, object>)CadDispatcher.InvokeOnIdle(() =>
             {
-                BlockTable bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
-                BlockTableRecord ms = (BlockTableRecord)tr.GetObject(
-                    bt[BlockTableRecord.ModelSpace], OpenMode.ForRead);
+                IntPtr hMod = GetModuleHandle("tch_kernal.arx");
+                if (hMod == IntPtr.Zero)
+                    throw new InvalidOperationException("tch_kernal.arx is not loaded (is Tianzheng running?)");
 
-                foreach (ObjectId id in ms)
+                IntPtr baseAddr = GetModuleImageBase("tch_kernal.arx");
+                if (baseAddr == IntPtr.Zero)
+                    throw new InvalidOperationException("cannot resolve tch_kernal.arx image base");
+
+                IntPtr pAddOpening = baseAddr + RVA_AddOpeningId;
+                IntPtr pAddLink = baseAddr + RVA_AddLinkOpeningId;
+
+                Del_AddOpeningId fnAddOpening = (Del_AddOpeningId)Marshal.GetDelegateForFunctionPointer(
+                    pAddOpening, typeof(Del_AddOpeningId));
+                Del_AddLinkOpeningId fnAddLink = (Del_AddLinkOpeningId)Marshal.GetDelegateForFunctionPointer(
+                    pAddLink, typeof(Del_AddLinkOpeningId));
+
+                var walls = new List<Seg>();
+                var openings = new List<Op>();
+
+                Database prevDb = HostApplicationServices.WorkingDatabase;
+                Document doc = null;
+                DocumentLock docLock = null;
+                Database db;
+
+                if (!string.IsNullOrWhiteSpace(sessionId))
                 {
-                    if (id.IsErased) continue;
-                    Entity e = tr.GetObject(id, OpenMode.ForRead, false) as Entity;
-                    if (e == null) continue;
-                    string cls = e.GetRXClass().Name;
-
-                    if (cls.IndexOf("TDbWall", StringComparison.OrdinalIgnoreCase) >= 0)
-                    {
-                        double a, b, c, d;
-                        if (!TryExtents(e, out a, out b, out c, out d)) continue;
-                        var s = new Seg { Id = id };
-                        double dx = c - a, dy = d - b;
-                        if (dx >= dy)
-                        {
-                            s.X1 = a; s.Y1 = (b + d) / 2.0;
-                            s.X2 = c; s.Y2 = s.Y1;
-                        }
-                        else
-                        {
-                            s.X1 = (a + c) / 2.0; s.Y1 = b;
-                            s.X2 = s.X1; s.Y2 = d;
-                        }
-                        walls.Add(s);
-                    }
-                    else if (cls.IndexOf("TDbOpening", StringComparison.OrdinalIgnoreCase) >= 0 &&
-                             cls.IndexOf("Detail", StringComparison.OrdinalIgnoreCase) < 0)
-                    {
-                        double cx, cy;
-                        if (!TryOpeningCentre(e, out cx, out cy)) continue;
-                        openings.Add(new Op { Id = id, Cx = cx, Cy = cy });
-                    }
+                    db = SideDbEngine.GetSessionDatabase(sessionId);
+                    HostApplicationServices.WorkingDatabase = db;
+                }
+                else
+                {
+                    doc = Application.DocumentManager.MdiActiveDocument;
+                    if (doc == null)
+                        throw new InvalidOperationException("No active AutoCAD document.");
+                    docLock = doc.LockDocument();
+                    db = doc.Database;
                 }
 
-                var notes = new List<string>();
-                int bound = 0, failed = 0, skipped = 0;
-                var details = new List<Dictionary<string, object>>();
-
-                foreach (Op o in openings)
+                try
                 {
-                    double best = double.MaxValue;
-                    int bestIdx = -1;
-                    for (int j = 0; j < walls.Count; j++)
+                    using (Transaction tr = db.TransactionManager.StartTransaction())
                     {
-                        Seg w = walls[j];
-                        double vx = w.X2 - w.X1, vy = w.Y2 - w.Y1;
-                        double wx = o.Cx - w.X1, wy = o.Cy - w.Y1;
-                        double len2 = vx * vx + vy * vy;
-                        double t = len2 > 1e-9 ? (wx * vx + wy * vy) / len2 : 0.0;
-                        if (t < -0.02 || t > 1.02) continue;
-                        if (t < 0) t = 0;
-                        if (t > 1) t = 1;
-                        double px = w.X1 + t * vx, py = w.Y1 + t * vy;
-                        double dist = Math.Sqrt((o.Cx - px) * (o.Cx - px) + (o.Cy - py) * (o.Cy - py));
-                        if (dist < best) { best = dist; bestIdx = j; }
-                    }
+                        BlockTable bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
+                        BlockTableRecord ms = (BlockTableRecord)tr.GetObject(
+                            bt[BlockTableRecord.ModelSpace], OpenMode.ForRead);
 
-                    if (bestIdx < 0 || best > tol)
-                    {
-                        skipped++;
-                        if (notes.Count < 8)
-                            notes.Add(string.Format("opening {0} has no wall within {1}mm (best={2:F1})",
-                                o.Id.Handle, tol, best == double.MaxValue ? -1 : best));
-                        continue;
-                    }
-
-                    if (dryRun)
-                    {
-                        bound++;
-                        if (details.Count < 12)
-                            details.Add(new Dictionary<string, object> {
-                                { "opening", o.Id.Handle.ToString() },
-                                { "wall", walls[bestIdx].Id.Handle.ToString() },
-                                { "dist", Math.Round(best, 2) }
-                            });
-                        continue;
-                    }
-
-                    try
-                    {
-                        IntPtr pOp = EntityPointer(tr, o.Id);
-                        IntPtr pWall = EntityPointer(tr, walls[bestIdx].Id);
-                        if (pOp == IntPtr.Zero || pWall == IntPtr.Zero) { failed++; continue; }
-
-                        IntPtr opIdPtr = IdToPtr(o.Id);
-                        IntPtr wallIdPtr = IdToPtr(walls[bestIdx].Id);
-
-                        int es1 = fnAddLink(pOp, wallIdPtr);     // opening -> wall
-                        int es2 = fnAddOpening(pWall, opIdPtr);  // wall -> opening
-
-                        if (es1 == 0 || es2 == 0)
+                        foreach (ObjectId id in ms)
                         {
-                            bound++;
-                            if (details.Count < 12)
-                                details.Add(new Dictionary<string, object> {
-                                    { "opening", o.Id.Handle.ToString() },
-                                    { "wall", walls[bestIdx].Id.Handle.ToString() },
-                                    { "dist", Math.Round(best, 2) },
-                                    { "es_link", es1 },
-                                    { "es_add", es2 }
-                                });
+                            if (id.IsErased) continue;
+                            Entity e = tr.GetObject(id, OpenMode.ForRead, false) as Entity;
+                            if (e == null) continue;
+                            string cls = e.GetRXClass().Name;
+
+                            if (cls.IndexOf("TDbWall", StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                double a, b, c, d;
+                                if (!TryExtents(e, out a, out b, out c, out d)) continue;
+                                var s = new Seg { Id = id };
+                                double dx = c - a, dy = d - b;
+                                if (dx >= dy)
+                                {
+                                    s.X1 = a; s.Y1 = (b + d) / 2.0;
+                                    s.X2 = c; s.Y2 = s.Y1;
+                                }
+                                else
+                                {
+                                    s.X1 = (a + c) / 2.0; s.Y1 = b;
+                                    s.X2 = s.X1; s.Y2 = d;
+                                }
+                                walls.Add(s);
+                            }
+                            else if (cls.IndexOf("TDbOpening", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                                     cls.IndexOf("Detail", StringComparison.OrdinalIgnoreCase) < 0)
+                            {
+                                double cx, cy;
+                                if (!TryOpeningCentre(e, out cx, out cy)) continue;
+                                openings.Add(new Op { Id = id, Cx = cx, Cy = cy });
+                            }
                         }
-                        else
+
+                        var notes = new List<string>();
+                        int bound = 0, failed = 0, skipped = 0;
+                        var details = new List<Dictionary<string, object>>();
+
+                        foreach (Op o in openings)
                         {
-                            failed++;
-                            if (notes.Count < 8)
-                                notes.Add(string.Format("opening {0}: AddLink={1} AddOpeningId={2}",
-                                    o.Id.Handle, es1, es2));
+                            double best = double.MaxValue;
+                            int bestIdx = -1;
+                            for (int j = 0; j < walls.Count; j++)
+                            {
+                                Seg w = walls[j];
+                                double vx = w.X2 - w.X1, vy = w.Y2 - w.Y1;
+                                double wx = o.Cx - w.X1, wy = o.Cy - w.Y1;
+                                double len2 = vx * vx + vy * vy;
+                                double t = len2 > 1e-9 ? (wx * vx + wy * vy) / len2 : 0.0;
+                                if (t < -0.02 || t > 1.02) continue;
+                                if (t < 0) t = 0;
+                                if (t > 1) t = 1;
+                                double px = w.X1 + t * vx, py = w.Y1 + t * vy;
+                                double dist = Math.Sqrt((o.Cx - px) * (o.Cx - px) + (o.Cy - py) * (o.Cy - py));
+                                if (dist < best) { best = dist; bestIdx = j; }
+                            }
+
+                            if (bestIdx < 0 || best > tol)
+                            {
+                                skipped++;
+                                if (notes.Count < 8)
+                                    notes.Add(string.Format("opening {0} has no wall within {1}mm (best={2:F1})",
+                                        o.Id.Handle, tol, best == double.MaxValue ? -1 : best));
+                                continue;
+                            }
+
+                            if (dryRun)
+                            {
+                                bound++;
+                                if (details.Count < 12)
+                                    details.Add(new Dictionary<string, object> {
+                                        { "opening", o.Id.Handle.ToString() },
+                                        { "wall", walls[bestIdx].Id.Handle.ToString() },
+                                        { "dist", Math.Round(best, 2) }
+                                    });
+                                continue;
+                            }
+
+                            try
+                            {
+                                IntPtr pOp = EntityPointer(tr, o.Id);
+                                IntPtr pWall = EntityPointer(tr, walls[bestIdx].Id);
+                                if (pOp == IntPtr.Zero || pWall == IntPtr.Zero) { failed++; continue; }
+
+                                IntPtr opIdPtr = IdToPtr(o.Id);
+                                IntPtr wallIdPtr = IdToPtr(walls[bestIdx].Id);
+
+                                int es1 = fnAddLink(pOp, wallIdPtr);     // opening -> wall
+                                int es2 = fnAddOpening(pWall, opIdPtr);  // wall -> opening
+
+                                if (es1 == 0 || es2 == 0)
+                                {
+                                    bound++;
+                                    if (details.Count < 12)
+                                        details.Add(new Dictionary<string, object> {
+                                            { "opening", o.Id.Handle.ToString() },
+                                            { "wall", walls[bestIdx].Id.Handle.ToString() },
+                                            { "dist", Math.Round(best, 2) },
+                                            { "es_link", es1 },
+                                            { "es_add", es2 }
+                                        });
+                                }
+                                else
+                                {
+                                    failed++;
+                                    if (notes.Count < 8)
+                                        notes.Add(string.Format("opening {0}: AddLink={1} AddOpeningId={2}",
+                                            o.Id.Handle, es1, es2));
+                                }
+                            }
+                            catch (Exception ex)
+                            {
+                                failed++;
+                                if (notes.Count < 8) notes.Add(ex.Message);
+                            }
                         }
-                    }
-                    catch (Exception ex)
-                    {
-                        failed++;
-                        if (notes.Count < 8) notes.Add(ex.Message);
+
+                        if (!dryRun) tr.Commit();
+
+                        return new Dictionary<string, object>
+                        {
+                            { "ok", bound > 0 || openings.Count == 0 },
+                            { "mode", dryRun ? "dry_run" : "bound" },
+                            { "walls", walls.Count },
+                            { "openings", openings.Count },
+                            { "bound", bound },
+                            { "skipped_no_wall", skipped },
+                            { "failed", failed },
+                            { "tolerance", tol },
+                            { "module_base", "0x" + baseAddr.ToInt64().ToString("X") },
+                            { "details", details },
+                            { "notes", notes }
+                        };
                     }
                 }
-
-                if (!dryRun) tr.Commit();
-
-                return new Dictionary<string, object>
+                finally
                 {
-                    { "ok", bound > 0 },
-                    { "mode", dryRun ? "dry_run" : "bound" },
-                    { "walls", walls.Count },
-                    { "openings", openings.Count },
-                    { "bound", bound },
-                    { "skipped_no_wall", skipped },
-                    { "failed", failed },
-                    { "tolerance", tol },
-                    { "module_base", "0x" + baseAddr.ToInt64().ToString("X") },
-                    { "details", details },
-                    { "notes", notes }
-                };
-            }
+                    if (docLock != null) docLock.Dispose();
+                    if (!string.IsNullOrWhiteSpace(sessionId) && prevDb != null && !prevDb.IsDisposed)
+                        HostApplicationServices.WorkingDatabase = prevDb;
+                }
+            }, 30000);
         }
     }
 }

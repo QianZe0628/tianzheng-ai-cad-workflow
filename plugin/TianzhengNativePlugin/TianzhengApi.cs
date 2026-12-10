@@ -26,7 +26,7 @@ namespace TianzhengNativePlugin
             "Height", "LeftWidth", "RightWidth", "TotalWidth", "Elevation", "Style", "Usage", "Label", "IsExternal", "ObjectControl", "BottomFace", "TopFace"
         };
         private static readonly string[] OPENING_PROPS = new[] {
-            "Width", "Height", "WinSill", "DoorSill", "Label", "HoleType", "HoleStyle", "BreakWallLine", "ElevationBenchmark"
+            "Width", "Height", "WinSill", "DoorSill", "Label", "GetKind", "GetSubKind", "HideLabel", "HoleType", "HoleStyle", "BreakWallLine", "ElevationBenchmark"
         };
         private static readonly string[] SLAB_PROPS = new[] {
             "Elevation", "Thickness"
@@ -339,12 +339,66 @@ namespace TianzhengNativePlugin
                     {
                         Entity ent = tr.GetObject(id, OpenMode.ForWrite) as Entity;
                         if (ent == null) continue;
+                        string entClass = EntityClassName(ent);
+                        bool isColumn = entClass.IndexOf("TDbColumn", StringComparison.OrdinalIgnoreCase) >= 0;
+
+                        var applied = new Dictionary<string, object>();
+
+                        // Route TDbColumn section properties natively to avoid COM corruption
+                        if (isColumn)
+                        {
+                            double? cw = null, cd = null, cdia = null, ch = null, ce = null;
+                            foreach (var kv in props)
+                            {
+                                if (string.Equals(kv.Key, "Width", StringComparison.OrdinalIgnoreCase) ||
+                                    string.Equals(kv.Key, "ColumnWidthB", StringComparison.OrdinalIgnoreCase))
+                                    cw = Convert.ToDouble(kv.Value);
+                                else if (string.Equals(kv.Key, "Deep", StringComparison.OrdinalIgnoreCase) ||
+                                         string.Equals(kv.Key, "Depth", StringComparison.OrdinalIgnoreCase) ||
+                                         string.Equals(kv.Key, "ColumnHeightH", StringComparison.OrdinalIgnoreCase))
+                                    cd = Convert.ToDouble(kv.Value);
+                                else if (string.Equals(kv.Key, "Diameter", StringComparison.OrdinalIgnoreCase))
+                                    cdia = Convert.ToDouble(kv.Value);
+                                else if (string.Equals(kv.Key, "Height", StringComparison.OrdinalIgnoreCase))
+                                    ch = Convert.ToDouble(kv.Value);
+                                else if (string.Equals(kv.Key, "Elevation", StringComparison.OrdinalIgnoreCase))
+                                    ce = Convert.ToDouble(kv.Value);
+                            }
+                            if (cw.HasValue || cd.HasValue || cdia.HasValue || ch.HasValue || ce.HasValue)
+                            {
+                                try
+                                {
+                                    var info = NativeTianzhengOps.ResizeColumnNative(ent, cw, cd, cdia, ch, ce);
+                                    if (cw.HasValue) applied["Width"] = info["width"];
+                                    if (cd.HasValue) applied["Deep"] = info["deep"];
+                                    if (cdia.HasValue) applied["Diameter"] = info["width"];
+                                    if (ch.HasValue) applied["Height"] = info["height"];
+                                    if (ce.HasValue) applied["Elevation"] = info["elevation"];
+                                }
+                                catch (Exception nex)
+                                {
+                                    errors.Add(ent.Handle + ".NativeCol: " + nex.Message);
+                                }
+                            }
+                        }
+
                         object comObj = null;
                         try { comObj = ent.AcadObject; } catch (Exception ex) { errors.Add(ent.Handle + ": AcadObject err: " + ex.Message); continue; }
 
-                        var applied = new Dictionary<string, object>();
                         foreach (var kv in props)
                         {
+                            if (isColumn && (
+                                string.Equals(kv.Key, "Width", StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(kv.Key, "Deep", StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(kv.Key, "Depth", StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(kv.Key, "Diameter", StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(kv.Key, "ColumnWidthB", StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(kv.Key, "ColumnHeightH", StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(kv.Key, "Height", StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(kv.Key, "Elevation", StringComparison.OrdinalIgnoreCase)))
+                            {
+                                continue;
+                            }
                             string err;
                             if (TrySetComProp(comObj, kv.Key, kv.Value, out err))
                             {
@@ -359,7 +413,7 @@ namespace TianzhengNativePlugin
                         updated.Add(new Dictionary<string, object>
                         {
                             { "handle", ent.Handle.ToString() },
-                            { "class", EntityClassName(ent) },
+                            { "class", entClass },
                             { "applied", applied },
                             { "bbox", BBoxDict(ent) }
                         });
@@ -627,95 +681,11 @@ namespace TianzhengNativePlugin
         }
 
         // =========================================================================
-        // 5. CREATE TIANZHENG SLAB / SLOPE ROOF / BALCONY / STAIR / COLUMN
+        // 5. CREATE TIANZHENG SLAB / SLOPE ROOF (DIRECT NATIVE MAKE — ZERO COMMANDS!)
         // =========================================================================
         public static Dictionary<string, object> CreateSlabOrRoof(Dictionary<string, object> args)
         {
-            string kind = JsonHelper.GetString(args, "kind", "slab").ToLowerInvariant();
-            var pts = JsonHelper.GetList(args, "points");
-            double elevation = JsonHelper.GetDouble(args, "elevation", 0.0);
-            double thickness = JsonHelper.GetDouble(args, "thickness", 120.0);
-            double slopeAngle = JsonHelper.GetDouble(args, "slope_angle", 30.0);
-            double eaves = JsonHelper.GetDouble(args, "eaves", 600.0);
-
-            if (pts.Count < 3)
-                throw new ArgumentException("points requires at least 3 {x,y} vertices.");
-
-            return (Dictionary<string, object>)CadDispatcher.InvokeInCommand(() =>
-            {
-                Document doc = ActiveDoc();
-                Database db = doc.Database;
-                Editor ed = doc.Editor;
-
-                var existing = new HashSet<ObjectId>();
-                ObjectId plId;
-                using (Transaction tr = db.TransactionManager.StartTransaction())
-                {
-                    BlockTable bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
-                    BlockTableRecord ms = (BlockTableRecord)tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForWrite);
-                    foreach (ObjectId id in ms)
-                        if (!id.IsErased) existing.Add(id);
-
-                    var pl = new Polyline();
-                    for (int i = 0; i < pts.Count; i++)
-                    {
-                        var p = pts[i] as Dictionary<string, object>;
-                        pl.AddVertexAt(i, new Point2d(JsonHelper.GetDouble(p, "x", 0), JsonHelper.GetDouble(p, "y", 0)), 0, 0, 0);
-                    }
-                    pl.Closed = true;
-                    plId = ms.AppendEntity(pl);
-                    tr.AddNewlyCreatedDBObject(pl, true);
-                    tr.Commit();
-                }
-
-                SelectionSet ss = SelectionSet.FromObjectIds(new[] { plId });
-                if (kind == "roof")
-                {
-                    ed.Command("TSLOPEROOF", ss, "", slopeAngle.ToString("0.##"), eaves.ToString("0.##"));
-                }
-                else
-                {
-                    ed.Command("TSLAB", ss, "", "", "", thickness.ToString("0.##"));
-                }
-
-                var created = new List<Dictionary<string, object>>();
-                using (Transaction tr = db.TransactionManager.StartTransaction())
-                {
-                    BlockTable bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
-                    BlockTableRecord ms = (BlockTableRecord)tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForRead);
-                    foreach (ObjectId id in ms)
-                    {
-                        if (id.IsErased || existing.Contains(id) || id == plId) continue;
-                        Entity ent = tr.GetObject(id, OpenMode.ForWrite) as Entity;
-                        if (ent == null) continue;
-                        object comObj = null;
-                        try { comObj = ent.AcadObject; } catch { }
-                        string err;
-                        if (comObj != null)
-                        {
-                            TrySetComProp(comObj, "Elevation", elevation, out err);
-                            if (kind == "slab") TrySetComProp(comObj, "Thickness", thickness, out err);
-                            if (kind == "roof") TrySetComProp(comObj, "SlopeAngle", slopeAngle, out err);
-                        }
-                        try { ent.RecordGraphicsModified(true); } catch { }
-                        created.Add(new Dictionary<string, object>
-                        {
-                            { "handle", ent.Handle.ToString() },
-                            { "class", EntityClassName(ent) },
-                            { "bbox", BBoxDict(ent) }
-                        });
-                    }
-                    tr.Commit();
-                }
-
-                try { ed.Regen(); } catch { }
-                return new Dictionary<string, object>
-                {
-                    { "ok", created.Count > 0 },
-                    { "kind", kind },
-                    { "created", created }
-                };
-            }, 60000);
+            return NativeTianzhengOps.CreateSlabOrRoof(args);
         }
 
         // =========================================================================
