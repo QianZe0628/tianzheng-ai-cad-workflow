@@ -17,7 +17,7 @@ namespace TianzhengNativePlugin
     /// </summary>
     public class HttpMcpServer
     {
-        public const string SERVER_VERSION = "0.6.0";
+        public const string SERVER_VERSION = "0.7.1";
 
         private readonly int _port;
         private readonly string _prefix;
@@ -104,6 +104,7 @@ namespace TianzhengNativePlugin
                         { "worker_running", isBg ? false : BackgroundWorker.IsWorkerAlive() },
                         { "worker_port", BackgroundWorker.WorkerPort },
                         { "side_db_sessions", SideDbEngine.ActiveCount },
+                        { "native_resolver", TianzhengNativeResolver.GetStatus() },
                         { "mcp_endpoint", Url }
                     });
                     return;
@@ -193,7 +194,7 @@ namespace TianzhengNativePlugin
                     { "protocolVersion", "2025-03-26" },
                     { "capabilities", new Dictionary<string, object> { { "tools", new Dictionary<string, object> { { "listChanged", false } } } } },
                     { "serverInfo", new Dictionary<string, object> { { "name", "tianzheng-native-mcp" }, { "version", SERVER_VERSION } } },
-                    { "instructions", "Native in-process Tianzheng T20 (Primary) / T30 / AutoCAD 2019-2024 MCP server (v0.6.0) with Prototype Cloner (extract_prototypes + bg_clone_objects), Dual Background Modes (Side-DB bg_* tools <20ms zero UI touch + hidden background worker on port 18925), AC1027 default DWG saving, and GB/T A3 Vector PDF Plotter." }
+                    { "instructions", "Native in-process Tianzheng T20 (Primary) / T30 / AutoCAD 2019-2025 MCP server (v0.7.0) with Zero-RVA dynamic PE symbol resolution (TianzhengNativeResolver), direct zero-prototype TDbWall/TDbSlab/TDbSlopeRoof creation, native wall-opening binder, native column section sizing, Prototype Cloner, Dual Background Modes, AC1027 default DWG saving, and GB/T A3 Vector PDF Plotter." }
                 };
             }
             if (method == "ping") return new Dictionary<string, object>();
@@ -247,8 +248,12 @@ namespace TianzhengNativePlugin
 
         private Dictionary<string, object> ExecuteTool(string name, Dictionary<string, object> args)
         {
+            // Never proxy tools targeting an in-process Side-DB session_id to the background worker!
+            bool hasSideDbSession = args != null && args.ContainsKey("session_id") &&
+                !string.IsNullOrWhiteSpace(JsonHelper.GetString(args, "session_id", ""));
+
             // Transparently proxy regular drawing tools to the hidden background worker when requested!
-            if (!BackgroundWorker.IsThisProcessBackground && !IsBackgroundLifecycleOrSideDbTool(name))
+            if (!BackgroundWorker.IsThisProcessBackground && !hasSideDbSession && !IsBackgroundLifecycleOrSideDbTool(name))
             {
                 bool hasExplicitBg = args.ContainsKey("background");
                 bool useBg = hasExplicitBg ? JsonHelper.GetBool(args, "background", false) : PluginEntry.DefaultBackgroundMode;
@@ -454,7 +459,8 @@ namespace TianzhengNativePlugin
                         { "height", new Dictionary<string, object> { { "type", "number" } } },
                         { "thickness", new Dictionary<string, object> { { "type", "number" } } },
                         { "elevation", new Dictionary<string, object> { { "type", "number" } } },
-                        { "usage", new Dictionary<string, object> { { "type", "string" } } }
+                        { "usage", new Dictionary<string, object> { { "type", "string" } } },
+                        { "use_direct", new Dictionary<string, object> { { "type", "boolean" }, { "description", "create TDbWall directly via RXClass.Create without unit_wall.dwg (default true when template_wall_dwg omitted)" } } }
                     }, new[] { "session_id", "walls" }),
                 ToolDef("extract_prototypes", "Extract single-entity Tianzheng T20/T30 prototype templates (unit_wall/opening/column/stair/balcony/slab/roof.dwg) from active drawing for zero-UI Side-DB cloning.",
                     new Dictionary<string, object> {
@@ -469,11 +475,13 @@ namespace TianzhengNativePlugin
                         { "filter_class", new Dictionary<string, object> { { "type", "string" } } },
                         { "instances", new Dictionary<string, object> { { "type", "array" } } }
                     }, new[] { "session_id", "instances" }),
-                ToolDef("bind_openings_to_walls", "Bind floating TDbOpening clones onto their host TDbWall by calling the native TDbWall::AddOpeningId / TDbOpening::AddLinkOpeningId, so the wall actually cuts the hole. Supports active doc or Side-DB session_id.",
+                ToolDef("bind_openings_to_walls", "Bind floating TDbOpening clones onto their host TDbWall dynamically via tch_kernal.arx exports (supports diagonal walls, multi-story Z filtering, and idempotency). Works on active doc or Side-DB session_id.",
                     new Dictionary<string, object> {
                         { "session_id", new Dictionary<string, object> { { "type", "string" } } },
-                        { "tolerance", new Dictionary<string, object> { { "type", "number" }, { "description", "max distance (mm) from opening centre to wall axis; default 260" } } },
-                        { "dry_run", new Dictionary<string, object> { { "type", "boolean" }, { "description", "only report what would be bound" } } }
+                        { "tolerance", new Dictionary<string, object> { { "type", "number" }, { "description", "max perpendicular XY distance (mm) from opening centre to wall axis; default 260" } } },
+                        { "z_margin", new Dictionary<string, object> { { "type", "number" }, { "description", "vertical Z tolerance (mm) around wall elevation span; default 200" } } },
+                        { "dry_run", new Dictionary<string, object> { { "type", "boolean" }, { "description", "only report what would be bound" } } },
+                        { "force_rebind", new Dictionary<string, object> { { "type", "boolean" }, { "description", "re-bind openings even when already linked to a wall" } } }
                     }, null),
                 ToolDef("set_column_section", "Resize native TDbColumn cross-section (Width/Deep or Diameter, plus Height/Elevation) via direct TColumnData::SetOutlinePoly. Survives SaveAs + reopen! Works on active doc or Side-DB session_id.",
                     new Dictionary<string, object> {

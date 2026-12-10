@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-pytianzheng (v0.6.0) - T20-First Python client for TianzhengNativePlugin
+pytianzheng (v0.7.1) - T20-First Python client for TianzhengNativePlugin
 (Primary baseline: Tianzheng T20 V6-V10 + AutoCAD 2019-2024 [R23/R24]; upward compatible with T30).
 
 Supports:
@@ -23,7 +23,7 @@ import json
 import urllib.request
 from typing import Any, Sequence
 
-__version__ = "0.6.0"
+__version__ = "0.7.1"
 
 DEFAULT_URL = "http://127.0.0.1:18924"
 DEFAULT_BG_URL = "http://127.0.0.1:18925"
@@ -48,10 +48,14 @@ class TianzhengClient:
         """Return detected Tianzheng edition string (e.g. 'T20 (TArchT20V9)' or 'T30 (TArch30V1)')."""
         return str(self.health().get("edition", "Unknown"))
 
+    def native_status(self) -> dict[str, Any]:
+        """Return zero-RVA native resolver diagnostics (v0.7.0+): resolved symbols, struct offsets, module path."""
+        return dict(self.health().get("native_resolver") or {})
+
     def call(self, tool_name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
         self._req_id += 1
         args = dict(arguments or {})
-        if self.background and not tool_name.startswith("bg_") and tool_name not in (
+        if self.background and not args.get("session_id") and not tool_name.startswith("bg_") and tool_name not in (
             "prepare_plot_dwg",
             "start_background_worker",
             "stop_background_worker",
@@ -195,8 +199,13 @@ class TianzhengClient:
         elevation: float = 0.0,
         usage: str = "",
         template_wall_dwg: str = "",
+        use_direct: bool | None = None,
     ) -> dict[str, Any]:
-        """Create real native Tianzheng 3D TDbWall entities completely OFF-SCREEN in a Side Database (<50ms, ZERO UI touch!)."""
+        """Create real native Tianzheng 3D TDbWall entities completely OFF-SCREEN in a Side Database.
+
+        v0.7.0: when ``template_wall_dwg`` is omitted, walls are created DIRECTLY via RXClass.Create +
+        TDbWall::SetBaseCurve (no unit_wall.dwg prototype needed); falls back to prototype cloning on failure.
+        """
         w = [{"x1": float(a), "y1": float(b), "x2": float(c), "y2": float(d)} for a, b, c, d in segments]
         payload: dict[str, Any] = {
             "session_id": session_id,
@@ -209,6 +218,8 @@ class TianzhengClient:
             payload["usage"] = usage
         if template_wall_dwg:
             payload["template_wall_dwg"] = template_wall_dwg
+        if use_direct is not None:
+            payload["use_direct"] = bool(use_direct)
         return self.call("bg_clone_walls", payload)
 
     def bg_clone_walls(
@@ -250,6 +261,102 @@ class TianzhengClient:
         if filter_class:
             payload["filter_class"] = filter_class
         return self.call("bg_clone_objects", payload)
+
+    # --- v0.7.0 Native Tianzheng operations (zero-RVA, T20 & T30, R20-R25+) ---
+    def bind_openings(
+        self,
+        session_id: str = "",
+        tolerance: float = 260.0,
+        z_margin: float = 200.0,
+        dry_run: bool = False,
+        force_rebind: bool = False,
+    ) -> dict[str, Any]:
+        """Bind floating TDbOpening objects to host TDbWall so walls really cut holes (diagonal walls + multi-story safe)."""
+        payload: dict[str, Any] = {
+            "tolerance": float(tolerance),
+            "z_margin": float(z_margin),
+            "dry_run": bool(dry_run),
+            "force_rebind": bool(force_rebind),
+        }
+        if session_id:
+            payload["session_id"] = session_id
+        return self.call("bind_openings_to_walls", payload)
+
+    def set_column_section(
+        self,
+        session_id: str = "",
+        handles: Sequence[str] | None = None,
+        updates: Sequence[dict[str, Any]] | None = None,
+        **section: float,
+    ) -> dict[str, Any]:
+        """Persistently resize native TDbColumn (width/depth or diameter, height, elevation)."""
+        payload: dict[str, Any] = {k: float(v) for k, v in section.items() if v is not None}
+        if session_id:
+            payload["session_id"] = session_id
+        if handles:
+            payload["handles"] = list(handles)
+        if updates:
+            payload["updates"] = list(updates)
+        return self.call("set_column_section", payload)
+
+    def bg_slab(
+        self,
+        session_id: str,
+        points: Sequence[tuple[float, float]],
+        holes: Sequence[Sequence[tuple[float, float]]] | None = None,
+        elevation: float = 0.0,
+        thickness: float = 120.0,
+        layer: str = "SLAB",
+    ) -> dict[str, Any]:
+        """Create a native TDbSlab (with optional stairwell holes) inside a Side-DB session, zero commands."""
+        return self.call("bg_create_slab_or_roof", {
+            "session_id": session_id,
+            "kind": "slab",
+            "points": [{"x": float(x), "y": float(y)} for x, y in points],
+            "holes": [[{"x": float(x), "y": float(y)} for x, y in h] for h in (holes or [])],
+            "elevation": float(elevation),
+            "thickness": float(thickness),
+            "layer": layer,
+        })
+
+    def bg_roof(
+        self,
+        session_id: str,
+        points: Sequence[tuple[float, float]],
+        slope_angle: float = 30.0,
+        elevation: float = 0.0,
+        eaves: float = 0.0,
+        layer: str = "ROOF",
+    ) -> dict[str, Any]:
+        """Create a native equal-slope TDbSlopeRoof inside a Side-DB session, zero commands."""
+        return self.call("bg_create_slab_or_roof", {
+            "session_id": session_id,
+            "kind": "roof",
+            "points": [{"x": float(x), "y": float(y)} for x, y in points],
+            "slope_angle": float(slope_angle),
+            "elevation": float(elevation),
+            "eaves": float(eaves),
+            "layer": layer,
+        })
+
+    def bg_merge_dwg(
+        self,
+        session_id: str,
+        source_dwg: str,
+        include_layers: Sequence[str] | None = None,
+        exclude_layers: Sequence[str] | None = None,
+        exclude_tianzheng: bool = True,
+        exclude_3d: bool = True,
+    ) -> dict[str, Any]:
+        """Merge filtered annotation layers (axes, dims, labels) from another DWG into a Side-DB session."""
+        return self.call("bg_merge_dwg", {
+            "session_id": session_id,
+            "source_dwg": source_dwg,
+            "include_layers": list(include_layers or []),
+            "exclude_layers": list(exclude_layers or []),
+            "exclude_tianzheng": bool(exclude_tianzheng),
+            "exclude_3d": bool(exclude_3d),
+        })
 
     def bg_set_view_3d(self, session_id: str, view: str = "sw", visual_style: str = "Conceptual") -> dict[str, Any]:
         return self.call("bg_set_view_3d", {"session_id": session_id, "view": view, "visual_style": visual_style})

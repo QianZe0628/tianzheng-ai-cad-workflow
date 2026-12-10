@@ -1,4 +1,4 @@
-# Tianzheng AI CAD Workflow (`tianzheng-ai-cad-workflow`) — v0.6.2 (T20-First)
+# Tianzheng AI CAD Workflow (`tianzheng-ai-cad-workflow`) — v0.7.1 (T20-First)
 
 [![Tianzheng](https://img.shields.io/badge/基准平台-天正建筑%20T20%20(向上兼容%20T30)-brightgreen)](#)
 [![AutoCAD](https://img.shields.io/badge/AutoCAD-2019--2024%20(R23%2FR24%20AC1027)-blue)](https://www.autodesk.com/)
@@ -6,6 +6,17 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 面向 **天正建筑 T20（基准，100% 向上兼容 T30）+ AutoCAD 2019–2024（`R23` / `R24`）** 的全链路 AI 建筑施工图自动化生成工作流：包含统一单一事实源 `BuildingIR`、原生 T20 进程内 .NET MCP 插件（双架构 Autoloader + `TZAIGENPROTO` 零弹窗原型克隆器）、全闭合布尔建墙 / 3D ACIS 通用兜底引擎、国标 GB/T 50001 A3 黑白矢量出图引擎与跨平台 Agent Skill。
+
+---
+
+## v0.7.0 新增：零硬编码地址的原生天正内核调用
+
+- **`TianzhengNativeResolver`（零 RVA）**：所有原生方法均按 `tch_kernal.arx` 导出的 C++ 符号名经 `GetProcAddress` 动态解析，实体通过 AutoCAD 官方 `RXClass.Create()` 创建，结构体偏移运行时从导出函数机器码自动识别。已核对 `sys19x64`–`sys25x64` 共 7 个版本 **44/44 符号全部存在**；v0.6.x 中写死的 `sys24x64` 地址在 T20/CAD2020 上 **35/35 全部错位**（会直接崩溃 `acad.exe`），现已彻底消除。
+- **直造原生墙 `TDbWall`**：`bg_walls()` 不再依赖 `unit_wall.dwg` 原型（`SetBaseCurve` + `SetStruWidth` + `TWallData::SetHeight`），失败时自动回退原型克隆。
+- **门窗真开洞 `bind_openings()`**：支持斜墙（夹点求真实轴线）、多层总装 Z 标高过滤、幂等去重、双向成功校验。
+- **门窗子类型**：`door_double` / `door_sliding` / `door_garage` / `bay_window` 等语义类型自动映射到 `TDbOpening::SetKind` + `SetSubKind`。
+- **`T20NativeCompiler` 全链路接入**：门窗自动绑墙、方/圆柱原生截面、二层及以上自动生成带楼梯洞的原生 `TDbSlab`。
+- `/health` 新增 `native_resolver` 字段（已解析符号数 / 偏移量 / 模块路径），Python 端 `client.native_status()`。
 
 ---
 

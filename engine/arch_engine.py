@@ -732,17 +732,19 @@ class ArchSheet2D:
         work_dir: str | None = None,
         model_3d: "ArchModel3D | None" = None,
         verify_3d_pdf: str | None = None,
+        out_3d_dwg: str | None = None,
+        hide_3d_in_plan_dwg: bool = True,
     ) -> dict[str, Any]:
-        """Save clean unframed AC1027 universal DWG (with FULL 3D ACIS Solid3d wall heights if model_3d provided —
-        opens 100% identically in T20+CAD2020 & T30+CAD2024 with real 3D height!)
-        AND framed GB/T A3 monochrome 2D vector PDF via headless accoreconsole.exe!"""
+        """Save clean unframed AC1027 universal DWG (embedding full 3D ACIS Solid3d on dedicated *_3D layers —
+        with *_3D hidden by default in 2D Plan ModelSpace so 2D cut-plane stairs & doors stay 100% faithful to
+        GB/T 50104, plus optional standalone pure-3D floor DWG via out_3d_dwg!) AND framed GB/T A3 vector PDF!"""
         t0 = time.time()
         os.makedirs(os.path.dirname(os.path.abspath(out_dwg)), exist_ok=True)
         wdir = work_dir or os.path.join(os.path.dirname(os.path.abspath(out_dwg)), "_core_tmp")
         os.makedirs(wdir, exist_ok=True)
         stem = os.path.splitext(os.path.basename(out_dwg))[0]
 
-        # 1. Save clean UNFRAMED 2D DXF -> run accoreconsole to embed 3D ACIS Solid3d (if provided) & save AC1027 DWG!
+        # 1. Save clean UNFRAMED 2D DXF -> run accoreconsole to embed 3D ACIS Solid3d & save AC1027 DWG!
         dxf_clean = os.path.join(wdir, f"{stem}_clean.dxf")
         self.doc.saveas(dxf_clean)
         if os.path.exists(out_dwg):
@@ -752,26 +754,43 @@ class ArchSheet2D:
         dwg_lines = []
         if model_3d is not None and model_3d.cmds:
             dwg_lines.extend(model_3d.cmds)
-            dwg_lines.append("_VPOINT 0,0,1")
-            dwg_lines.append("_VSCURRENT 2dWireframe")
+            dwg_lines.append("_-LAYER S 0\n")
+            if hide_3d_in_plan_dwg:
+                # Hide *_3D layers in 2D Plan ModelSpace so upper 3D stair steps NEVER bleed past 1F cut-plane break lines!
+                dwg_lines.append("_-LAYER OFF *_3D\n")
+                dwg_lines.append("_VPOINT 0,0,1")
+                dwg_lines.append("_VSCURRENT 2dWireframe")
+            else:
+                dwg_lines.append("_VPOINT 0,0,1")
+                # ShadedWithEdges keeps 3D brick walls opaque solid the instant the user orbits in 3D!
+                dwg_lines.append("_VSCURRENT E")
         dwg_lines.append("_ZOOM E")
         dwg_lines.append(f'_SAVEAS\n2013\n"{out_dwg}"')
 
-        # Optional 3D verification render of THIS individual floor DWG (proves real 3D wall height!)
-        if model_3d is not None and verify_3d_pdf:
-            os.makedirs(os.path.dirname(os.path.abspath(verify_3d_pdf)), exist_ok=True)
-            if os.path.exists(verify_3d_pdf):
-                os.remove(verify_3d_pdf)
-            dwg_lines.append("_-LAYER OFF AXIS,AXIS_EXT,AXIS_BUBBLE,DIM,DIM_TICK,DIM_TEXT,TEXT,TITLE,TITLE_LINE,SYMBOL,WALL,WINDOW,DOOR,FIXTURE,WC_FIXTURE,BALC,STAIR,STAIR_ARROW,SIDELIGHT,PORTICO_BASE,PROJ_SOLID,PROJ_DASH,ROOF_EAVE,ROOF_RIDGE\n")
+        # Optional standalone pure-3D floor DWG + 3D verification render (2D clutter OFF, *_3D ON, SW Isometric!)
+        if model_3d is not None and (out_3d_dwg or verify_3d_pdf):
+            dwg_lines.append("_-LAYER ON *_3D\n")
+            dwg_lines.append("_-LAYER S 0\n")
+            dwg_lines.append("_-LAYER OFF AXIS,AXIS_EXT,AXIS_BUBBLE,DIM,DIM_TICK,DIM_TEXT,TEXT,TITLE,TITLE_LINE,SYMBOL,SYMBOL_FILL,WALL,WINDOW,DOOR,FIXTURE,WC_FIXTURE,BALC,APRON,STAIR,STAIR_ARROW,SIDELIGHT,PORTICO_BASE,PROJ_SOLID,PROJ_DASH,ROOF_EAVE,ROOF_RIDGE,HATCH,COL,COL_POCHE\n")
             dwg_lines.append("_VPOINT -1,-1,0.72")
+            dwg_lines.append("_VSCURRENT E")
             dwg_lines.append("_ZOOM E")
-            dwg_lines.append(
-                f"_-PLOT\nY\nModel\nDWG To PDF.pc3\nISO full bleed A3 (420.00 x 297.00 毫米)\n"
-                f"M\nL\nN\nE\nF\nC\nY\nmonochrome.ctb\nY\nH\n\"{verify_3d_pdf}\"\nN\nY"
-            )
+            if out_3d_dwg:
+                os.makedirs(os.path.dirname(os.path.abspath(out_3d_dwg)), exist_ok=True)
+                if os.path.exists(out_3d_dwg):
+                    os.remove(out_3d_dwg)
+                dwg_lines.append(f'_SAVEAS\n2013\n"{out_3d_dwg}"')
+            if verify_3d_pdf:
+                os.makedirs(os.path.dirname(os.path.abspath(verify_3d_pdf)), exist_ok=True)
+                if os.path.exists(verify_3d_pdf):
+                    os.remove(verify_3d_pdf)
+                dwg_lines.append(
+                    f"_-PLOT\nY\nModel\nDWG To PDF.pc3\nISO full bleed A3 (420.00 x 297.00 毫米)\n"
+                    f"M\nL\nN\nE\nF\nC\nY\nacad.ctb\nY\nH\n\"{verify_3d_pdf}\"\nN\nY"
+                )
 
         open(scr1, "w", encoding="gb18030").write("\n".join(dwg_lines) + "\n")
-        p1 = subprocess.run([ACCORE_EXE, "/i", dxf_clean, "/s", scr1], capture_output=True)
+        p1 = subprocess.run([ACCORE_EXE, "/i", dxf_clean, "/s", scr1], capture_output=True, timeout=90)
         if not os.path.exists(out_dwg):
             raise RuntimeError(f"accoreconsole DWG save failed for {out_dwg}: exit={p1.returncode}\n"
                                + p1.stdout.decode("utf-16-le", errors="replace")[-800:])
@@ -799,7 +818,7 @@ class ArchSheet2D:
                 f"M\nL\nN\n{area_block}\nF\nC\nY\n{ctb}\nY\nA\n\"{out_pdf}\"\nN\nY\n"
             )
             open(scr2, "w", encoding="gb18030").write(scr_txt)
-            p2 = subprocess.run([ACCORE_EXE, "/i", dxf_framed, "/s", scr2], capture_output=True)
+            p2 = subprocess.run([ACCORE_EXE, "/i", dxf_framed, "/s", scr2], capture_output=True, timeout=60)
             pdf_ok = os.path.exists(out_pdf) and os.path.getsize(out_pdf) > 500
             if not pdf_ok:
                 raise RuntimeError(f"accoreconsole PDF plot failed for {out_pdf}: exit={p2.returncode}\n"
@@ -827,14 +846,26 @@ class ArchModel3D:
     def __init__(self):
         self.cmds: list[str] = ["_OSMODE 0", "_CMDECHO 0"]
         self.cur_layer: str = ""
+        self.defined_layers: set[str] = set()
         self.solid_count: int = 0
         self.face_count: int = 0
 
-    def set_layer(self, name: str, color: int):
+    def set_layer(self, name: str, color: int, transparency: int | None = None):
         if name == self.cur_layer:
             return
-        self.cmds.append(f"_-LAYER M {name} C {color} {name}\n")
+        # Never overwrite an already-defined 3D layer's color with a sub-part color!
+        if name not in self.defined_layers:
+            tr = transparency if transparency is not None else (55 if "GLASS" in name.upper() else 0)
+            self.cmds.append(f"_-LAYER M {name} C {color} {name} TR {tr} {name}\n")
+            self.defined_layers.add(name)
+        else:
+            self.cmds.append(f"_-LAYER S {name}\n")
         self.cur_layer = name
+
+    def union_layer(self, layer_name: str):
+        """ACIS boolean _UNION of all 3DSOLIDs on layer_name to eliminate vertical pier/sill/lintel seams!"""
+        self.cmds.append(f'(setq _u_ss (ssget "X" (list (cons 8 "{layer_name}") (cons 0 "3DSOLID"))))')
+        self.cmds.append('(if _u_ss (command "_UNION" _u_ss ""))')
 
     def box(self, x1: float, y1: float, x2: float, y2: float, z_bot: float, height: float, layer: str, color: int):
         if abs(x2 - x1) < 2.0 or abs(y2 - y1) < 2.0 or abs(height) < 2.0:
@@ -957,30 +988,39 @@ class ArchModel3D:
         hinge_end: int = 0,
         swing_ccw: bool = True,
         glazed: bool = False,
-        frame_layer: str = "DOOR_3D",
-        leaf_layer: str = "DOOR_3D",
+        transom_h: float = 0.0,
+        frame_layer: str = "DOOR_FRAME_3D",
+        leaf_layer: str = "DOOR_LEAF_3D",
+        handle_layer: str = "DOOR_HANDLE_3D",
+        glass_layer: str = "WINDOW_GLASS_3D",
         frame_color: int = 34,
         leaf_color: int = 42,
-        glass_color: int = 4,
+        glass_color: int = 140,
     ):
-        """Build a genuine full-height 3D ACIS Solid3d architectural door (3-sided frame + full-height leaf/leaves + handles).
-        Works for ANY wall angle (horizontal, vertical, or diagonal) and NEVER leaves an empty 2D-only doorway!"""
+        """Build a genuine full-height 3D ACIS Solid3d architectural door (3-sided frame + optional upper transom + leaf/leaves + handles)."""
         dx, dy = x2 - x1, y2 - y1
         w = math.hypot(dx, dy)
         if w < 300.0 or height < 1000.0:
             return
         ux, uy = dx / w, dy / w
         nx, ny = -uy, ux
-        ht = wall_thick / 2.0 + 10.0  # Frame wraps wall thickness cleanly by 10mm each side
+        ht = wall_thick / 2.0 + 10.0
 
         # 1. Left jamb, Right jamb, and Top head rail (3-sided door frame)
         self._oriented_bar(x1, y1, ux, uy, nx, ny, 0.0, frame_w, -ht, ht, z_base, height, frame_layer, frame_color)
         self._oriented_bar(x1, y1, ux, uy, nx, ny, w - frame_w, w, -ht, ht, z_base, height, frame_layer, frame_color)
         self._oriented_bar(x1, y1, ux, uy, nx, ny, frame_w, w - frame_w, -ht, ht, z_base + height - frame_w, frame_w, frame_layer, frame_color)
 
+        # Optional upper glazed transom (亮子, e.g. 16M1524 entry door!)
+        eff_transom = transom_h if (transom_h >= 200.0 and height - transom_h >= 1800.0) else 0.0
+        if eff_transom > 0.0:
+            z_tr = z_base + height - eff_transom
+            self._oriented_bar(x1, y1, ux, uy, nx, ny, frame_w, w - frame_w, -ht * 0.85, ht * 0.85, z_tr - frame_w, frame_w, frame_layer, frame_color)
+            self._oriented_bar(x1, y1, ux, uy, nx, ny, frame_w, w - frame_w, -14.0, 14.0, z_tr, eff_transom - frame_w, glass_layer, glass_color)
+
         # 2. Full-height 3D door leaf panel(s)
         clear_w = w - 2.0 * frame_w
-        leaf_h = height - frame_w - 8.0
+        leaf_h = height - eff_transom - frame_w - 8.0
         hl = leaf_thick / 2.0
 
         def _emit_leaf(hx: float, hy: float, lux: float, luy: float, lw: float, handle_at_far: bool = True):
@@ -994,12 +1034,12 @@ class ArchModel3D:
                 self._oriented_bar(hx, hy, lux, luy, lnx, lny, lw - stile, lw, -hl, hl, z_base + 5.0, leaf_h, leaf_layer, leaf_color)
                 self._oriented_bar(hx, hy, lux, luy, lnx, lny, stile, lw - stile, -hl, hl, z_base + 5.0, bot_rail, leaf_layer, leaf_color)
                 self._oriented_bar(hx, hy, lux, luy, lnx, lny, stile, lw - stile, -hl, hl, z_base + 5.0 + leaf_h - top_rail, top_rail, leaf_layer, leaf_color)
-                self._oriented_bar(hx, hy, lux, luy, lnx, lny, stile, lw - stile, -12.0, 12.0, z_base + 5.0 + bot_rail, leaf_h - bot_rail - top_rail, "WINDOW_3D", glass_color)
+                self._oriented_bar(hx, hy, lux, luy, lnx, lny, stile, lw - stile, -12.0, 12.0, z_base + 5.0 + bot_rail, leaf_h - bot_rail - top_rail, glass_layer, glass_color)
             else:
                 self._oriented_bar(hx, hy, lux, luy, lnx, lny, 0.0, lw, -hl, hl, z_base + 5.0, leaf_h, leaf_layer, leaf_color)
-            # 3D metallic lever/pull handle at Z = 1000mm
+            # 3D metallic lever/pull handle at Z = 1000mm on dedicated handle layer (never overwrites door color!)
             hs = (lw - 85.0) if handle_at_far else 85.0
-            self._oriented_bar(hx, hy, lux, luy, lnx, lny, hs - 22.0, hs + 22.0, -(hl + 42.0), hl + 42.0, z_base + 980.0, 150.0, frame_layer, 7)
+            self._oriented_bar(hx, hy, lux, luy, lnx, lny, hs - 22.0, hs + 22.0, -(hl + 42.0), hl + 42.0, z_base + 980.0, 150.0, handle_layer, 7)
 
         if kind == "door_double":
             gap = 12.0
@@ -1026,6 +1066,93 @@ class ArchModel3D:
             lux, luy = bux * math.cos(ang) - buy * math.sin(ang), bux * math.sin(ang) + buy * math.cos(ang)
             _emit_leaf(hx, hy, lux, luy, clear_w, handle_at_far=True)
 
+    def sliding_door_3d(
+        self,
+        x1: float, y1: float, x2: float, y2: float,
+        z_base: float,
+        height: float = 2100.0,
+        panels: int = 2,
+        wall_thick: float = 240.0,
+        transom_h: float = 0.0,
+        frame_w: float = 55.0,
+        frame_layer: str = "WINDOW_FRAME_3D",
+        glass_layer: str = "WINDOW_GLASS_3D",
+        handle_layer: str = "DOOR_HANDLE_3D",
+        frame_color: int = 251,
+        glass_color: int = 140,
+    ):
+        """Genuine 3D multi-panel sliding door (推拉门, e.g. TLM2424 / 厨房推拉门): tracks + overlapping glazed leaves + pull handles!"""
+        dx, dy = x2 - x1, y2 - y1
+        w = math.hypot(dx, dy)
+        if w < 600.0 or height < 1500.0:
+            return
+        ux, uy = dx / w, dy / w
+        nx, ny = -uy, ux
+        fd = min(wall_thick * 0.44, 90.0)
+
+        # Outer 3-sided track frame (left jamb, right jamb, head track, low 18mm floor threshold track)
+        self._oriented_bar(x1, y1, ux, uy, nx, ny, 0.0, frame_w, -fd, fd, z_base, height, frame_layer, frame_color)
+        self._oriented_bar(x1, y1, ux, uy, nx, ny, w - frame_w, w, -fd, fd, z_base, height, frame_layer, frame_color)
+        self._oriented_bar(x1, y1, ux, uy, nx, ny, frame_w, w - frame_w, -fd, fd, z_base + height - frame_w, frame_w, frame_layer, frame_color)
+        self._oriented_bar(x1, y1, ux, uy, nx, ny, frame_w, w - frame_w, -fd * 0.8, fd * 0.8, z_base, 18.0, frame_layer, frame_color)
+
+        eff_tr = transom_h if (transom_h >= 200.0 and height - transom_h >= 1800.0) else 0.0
+        if eff_tr > 0.0:
+            z_tr = z_base + height - eff_tr
+            self._oriented_bar(x1, y1, ux, uy, nx, ny, frame_w, w - frame_w, -fd * 0.85, fd * 0.85, z_tr - 45.0, 45.0, frame_layer, frame_color)
+            self._oriented_bar(x1, y1, ux, uy, nx, ny, frame_w, w - frame_w, -12.0, 12.0, z_tr, eff_tr - frame_w, glass_layer, glass_color)
+
+        # Overlapping staggered sliding door leaves on parallel tracks
+        clear_w = w - 2.0 * frame_w
+        leaf_h = height - eff_tr - frame_w - 22.0
+        n_p = max(2, panels)
+        pw = clear_w / n_p + 25.0
+        stile = 75.0
+        bot_r = 140.0
+        top_r = 90.0
+        for k in range(n_p):
+            s_start = frame_w + k * (clear_w - pw) / max(1, n_p - 1)
+            s_end = s_start + pw
+            t_off = (-28.0 if (k % 2 == 0) else 28.0)
+            z0 = z_base + 18.0
+            self._oriented_bar(x1, y1, ux, uy, nx, ny, s_start, s_start + stile, t_off - 22.0, t_off + 22.0, z0, leaf_h, frame_layer, frame_color)
+            self._oriented_bar(x1, y1, ux, uy, nx, ny, s_end - stile, s_end, t_off - 22.0, t_off + 22.0, z0, leaf_h, frame_layer, frame_color)
+            self._oriented_bar(x1, y1, ux, uy, nx, ny, s_start + stile, s_end - stile, t_off - 22.0, t_off + 22.0, z0, bot_r, frame_layer, frame_color)
+            self._oriented_bar(x1, y1, ux, uy, nx, ny, s_start + stile, s_end - stile, t_off - 22.0, t_off + 22.0, z0 + leaf_h - top_r, top_r, frame_layer, frame_color)
+            self._oriented_bar(x1, y1, ux, uy, nx, ny, s_start + stile, s_end - stile, t_off - 10.0, t_off + 10.0, z0 + bot_r, leaf_h - bot_r - top_r, glass_layer, glass_color)
+            # Vertical pull handle on sliding leaf
+            hs = s_start + 50.0 if k > 0 else s_end - 50.0
+            self._oriented_bar(x1, y1, ux, uy, nx, ny, hs - 16.0, hs + 16.0, t_off - 42.0, t_off + 42.0, z0 + 880.0, 280.0, handle_layer, 7)
+
+    def garage_door_3d(
+        self,
+        x1: float, y1: float, x2: float, y2: float,
+        z_base: float,
+        height: float = 2600.0,
+        wall_thick: float = 240.0,
+        frame_layer: str = "WINDOW_FRAME_3D",
+        panel_layer: str = "GARAGE_DOOR_3D",
+        frame_color: int = 251,
+        panel_color: int = 253,
+    ):
+        """Genuine 3D sectional steel garage door (车库门): surround frame + horizontal recessed panel slats!"""
+        dx, dy = x2 - x1, y2 - y1
+        w = math.hypot(dx, dy)
+        if w < 1000.0 or height < 1500.0:
+            return
+        ux, uy = dx / w, dy / w
+        nx, ny = -uy, ux
+        ht = wall_thick / 2.0 + 8.0
+        fw = 65.0
+        self._oriented_bar(x1, y1, ux, uy, nx, ny, 0.0, fw, -ht, ht, z_base, height, frame_layer, frame_color)
+        self._oriented_bar(x1, y1, ux, uy, nx, ny, w - fw, w, -ht, ht, z_base, height, frame_layer, frame_color)
+        self._oriented_bar(x1, y1, ux, uy, nx, ny, fw, w - fw, -ht, ht, z_base + height - fw, fw, frame_layer, frame_color)
+        n_slats = max(4, int(round((height - fw) / 420.0)))
+        sh = (height - fw) / n_slats
+        for k in range(n_slats):
+            zb = z_base + k * sh + 8.0
+            self._oriented_bar(x1, y1, ux, uy, nx, ny, fw, w - fw, -28.0, 28.0, zb, sh - 16.0, panel_layer, panel_color)
+
     def window_3d(
         self,
         x1: float, y1: float, x2: float, y2: float,
@@ -1035,13 +1162,14 @@ class ArchModel3D:
         wall_thick: float = 200.0,
         mullions: int = 1,
         transom_ratio: float = 0.72,
+        min_transom_h: float = 1200.0,
         frame_w: float = 55.0,
-        frame_layer: str = "WINDOW_3D",
-        glass_layer: str = "WINDOW_3D",
-        frame_color: int = 7,
+        frame_layer: str = "WINDOW_FRAME_3D",
+        glass_layer: str = "WINDOW_GLASS_3D",
+        frame_color: int = 251,
         glass_color: int = 140,
     ):
-        """Build a genuine 3D ACIS Solid3d framed architectural window (outer sill/head/jambs + mullions + transom + recessed glass)."""
+        """Build a genuine 3D ACIS Solid3d framed architectural window (outer sill/head/jambs + mullions + transom + translucent recessed glass)."""
         dx, dy = x2 - x1, y2 - y1
         w = math.hypot(dx, dy)
         h = head_h - sill_h
@@ -1063,11 +1191,11 @@ class ArchModel3D:
         for mi in range(1, max(1, mullions) + 1):
             ms = w * mi / (max(1, mullions) + 1)
             self._oriented_bar(x1, y1, ux, uy, nx, ny, ms - mw / 2.0, ms + mw / 2.0, -fd * 0.75, fd * 0.75, z0 + frame_w, h - 2.0 * frame_w, frame_layer, frame_color)
-        if transom_ratio > 0.1 and h >= 1200.0:
+        if transom_ratio > 0.1 and h >= min_transom_h:
             zt = z0 + h * transom_ratio
             self._oriented_bar(x1, y1, ux, uy, nx, ny, frame_w, w - frame_w, -fd * 0.75, fd * 0.75, zt - mw / 2.0, mw, frame_layer, frame_color)
 
-        # Recessed glazing panel inside the 3D frame
+        # Recessed translucent glazing panel inside the 3D frame (explicit TR=55 via set_layer!)
         self._oriented_bar(x1, y1, ux, uy, nx, ny, frame_w, w - frame_w, -15.0, 15.0, z0 + frame_w, h - 2.0 * frame_w, glass_layer, glass_color)
 
     def railing_3d(
@@ -1078,9 +1206,10 @@ class ArchModel3D:
         post_spacing: float = 1200.0,
         with_glass: bool = True,
         layer: str = "BALC_3D",
-        glass_layer: str = "WINDOW_3D",
+        curb_layer: str = "SLAB_3D",
+        glass_layer: str = "WINDOW_GLASS_3D",
         rail_color: int = 2,
-        glass_color: int = 4,
+        glass_color: int = 140,
     ):
         """Build a genuine 3D architectural balustrade/railing (curb + vertical posts + glass infill + top handrail)
         along any straight or curved polyline so balcony/void railings NEVER stay flat 2D lines in 3D view!"""
@@ -1096,8 +1225,8 @@ class ArchModel3D:
                 continue
             ux, uy = (x2 - x1) / seg_len, (y2 - y1) / seg_len
             nx, ny = -uy, ux
-            # Bottom curb & top handrail bar
-            self._oriented_bar(x1, y1, ux, uy, nx, ny, 0.0, seg_len, -45.0, 45.0, z_base, curb_h, layer, 7)
+            # Bottom curb & top handrail bar (isolated material layers!)
+            self._oriented_bar(x1, y1, ux, uy, nx, ny, 0.0, seg_len, -45.0, 45.0, z_base, curb_h, curb_layer, 8)
             self._oriented_bar(x1, y1, ux, uy, nx, ny, 0.0, seg_len, -35.0, 35.0, z_base + height - rail_h, rail_h, layer, rail_color)
             self._oriented_bar(x1, y1, ux, uy, nx, ny, 0.0, seg_len, -22.0, 22.0, z_base + height - 180.0, 30.0, layer, rail_color)
             # Tempered glass infill panel
@@ -1179,7 +1308,7 @@ class ArchModel3D:
 
         lines = list(self.cmds)
         lines.append("_VPOINT -1,-1,0.72")
-        lines.append("_VSCURRENT C")
+        lines.append("_VSCURRENT E")
         lines.append("_ZOOM E")
         lines.append(f'_SAVEAS\n2013\n"{out_dwg}"')
 
@@ -1205,14 +1334,14 @@ class ArchModel3D:
                 lines.append(
                     f"_-PLOT\nY\nModel\nDWG To PDF.pc3\n"
                     f"ISO full bleed A3 (420.00 x 297.00 毫米)\n"
-                    f"M\nL\nN\nE\nF\nC\nY\nmonochrome.ctb\nY\nH\n\"{vpdf}\"\nN\nY"
+                    f"M\nL\nN\nE\nF\nC\nY\nacad.ctb\nY\nH\n\"{vpdf}\"\nN\nY"
                 )
                 rendered_pdfs[vname] = vpdf
 
         scr_path = os.path.join(wdir, "build_3d_master.scr")
         open(scr_path, "w", encoding="gb18030").write("\n".join(lines) + "\n")
 
-        p = subprocess.run([ACCORE_EXE, "/i", SEED_DWT, "/s", scr_path], capture_output=True)
+        p = subprocess.run([ACCORE_EXE, "/i", SEED_DWT, "/s", scr_path], capture_output=True, timeout=120)
         if not os.path.exists(out_dwg):
             raise RuntimeError(f"3D accoreconsole failed (exit={p.returncode}):\n"
                                + p.stdout.decode("utf-16-le", errors="replace")[-1200:])

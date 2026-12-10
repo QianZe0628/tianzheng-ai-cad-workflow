@@ -86,7 +86,7 @@ namespace TianzhengNativePlugin
                     _server = srv;
                     _activePort = p;
                     string mode = BackgroundWorker.IsThisProcessBackground ? "BACKGROUND-WORKER" : "FOREGROUND";
-                    WriteLine("Native Tianzheng MCP Server v0.6.0 [" + mode + " / " + BackgroundWorker.DetectTianzhengEdition() + "] started at " + _server.Url);
+                    WriteLine("Native Tianzheng MCP Server v" + HttpMcpServer.SERVER_VERSION + " [" + mode + " / " + BackgroundWorker.DetectTianzhengEdition() + "] started at " + _server.Url);
                     return;
                 }
                 catch

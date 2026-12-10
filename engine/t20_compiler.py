@@ -123,26 +123,21 @@ class T20NativeCompiler:
 
             # 2. Clone native Tianzheng T20 columns / openings / stairs via bg_clone_objects when prototypes exist
             if floor.columns:
-                col_instances = [
-                    {
-                        "x": c.cx,
-                        "y": c.cy,
-                        "z": 0.0,
-                        "rotation_deg": 0.0,
-                        "properties": {
-                            "Height": float(c.height or floor.height),
-                            "Diameter": float(c.radius * 2.0),
-                            "Width": float(c.radius * 2.0),
-                            "Length": float(c.radius * 2.0),
-                        },
-                    }
-                    for c in floor.columns
-                ]
+                col_instances = []
+                for c in floor.columns:
+                    size = float(c.radius * 2.0)
+                    props: dict[str, Any] = {"Height": float(c.height or floor.height)}
+                    if c.shape == "round":
+                        props["Diameter"] = size  # native TColumnData circle outline
+                    else:
+                        props["Width"] = size      # native TColumnData rectangle outline
+                        props["Deep"] = size
+                    col_instances.append({"x": c.cx, "y": c.cy, "z": 0.0, "rotation_deg": 0.0, "properties": props})
                 try:
                     r_col = self.client.bg_objects(
                         sid, "column", col_instances, prototype_dwg=self._find_prototype("column")
                     )
-                    stats["objects"]["columns"] = r_col.get("created", 0)
+                    stats["objects"]["columns"] = r_col.get("created_objects", r_col.get("created", 0))
                 except Exception as exc:
                     stats["objects"]["columns_fallback"] = str(exc)
 
@@ -154,6 +149,7 @@ class T20NativeCompiler:
                         "z": op.sill_h,
                         "rotation_deg": op.angle_deg(),
                         "properties": {
+                            "Kind": op.kind,  # native TDbOpening::SetKind / SetSubKind (door_double, sliding, garage...)
                             "Width": round(op.width(), 1),
                             "Height": round(op.head_h - op.sill_h, 1),
                             "WinSill": round(op.sill_h, 1),
@@ -166,7 +162,12 @@ class T20NativeCompiler:
                     r_op = self.client.bg_objects(
                         sid, "opening", op_instances, prototype_dwg=self._find_prototype("opening")
                     )
-                    stats["objects"]["openings"] = r_op.get("created", 0)
+                    stats["objects"]["openings"] = r_op.get("created_objects", r_op.get("created", 0))
+                    # v0.7.0: really cut holes in host walls (diagonal + Z-aware, idempotent)
+                    if hasattr(self.client, "bind_openings"):
+                        r_bind = self.client.bind_openings(session_id=sid)
+                        stats["objects"]["openings_bound"] = r_bind.get("bound", 0)
+                        stats["objects"]["openings_unbound"] = r_bind.get("skipped", 0) + r_bind.get("failed", 0)
                 except Exception as exc:
                     stats["objects"]["openings_fallback"] = str(exc)
 
@@ -190,9 +191,30 @@ class T20NativeCompiler:
                     r_st = self.client.bg_objects(
                         sid, "stair", st_instances, prototype_dwg=self._find_prototype("stair")
                     )
-                    stats["objects"]["stairs"] = r_st.get("created", 0)
+                    stats["objects"]["stairs"] = r_st.get("created_objects", r_st.get("created", 0))
                 except Exception as exc:
                     stats["objects"]["stairs_fallback"] = str(exc)
+
+            # 2b. v0.7.0: native TDbSlab with automatic stairwell holes (upper floors only)
+            if floor.floor_index > 1 and hasattr(self.client, "bg_slab"):
+                gross = floor.gross_slab_polygon()
+                if gross is not None and gross.geom_type == "Polygon":
+                    holes = [
+                        list(st.bounds_polygon().exterior.coords)[:-1]
+                        for st in floor.stairwells
+                        if st.has_down
+                    ]
+                    try:
+                        r_slab = self.client.bg_slab(
+                            sid,
+                            list(gross.exterior.coords)[:-1],
+                            holes=holes,
+                            elevation=0.0,
+                            thickness=floor.slab_thick,
+                        )
+                        stats["objects"]["slab_holes"] = (r_slab.get("created") or [{}])[0].get("holes", 0)
+                    except Exception as exc:
+                        stats["objects"]["slab_fallback"] = str(exc)
 
             # 3. Grid axes, axis bubbles, room labels, and floor slab outline
             lines, circles, texts = self._grid_primitives(ir, floor)
@@ -480,7 +502,7 @@ class UniversalFallbackCompiler:
                         z_base=z0 + op.sill_h,
                         height=max(1800.0, op.head_h - op.sill_h),
                         kind=op.kind,
-                        open_angle_deg=25.0,
+                        open_angle_deg=0.0,
                         hinge_end=op.hinge_end,
                         swing_ccw=ccw,
                     )
@@ -553,9 +575,12 @@ class UniversalFallbackCompiler:
         floor_outs = []
         pdf_list = []
 
+        floor_3d_dir = os.path.join(out_dir, "3D分层模型")
+        os.makedirs(floor_3d_dir, exist_ok=True)
         for idx, fl in enumerate(sorted(ir.floors, key=lambda f: f.floor_index), start=1):
             sheet, m3d_local = self.build_floor_sheet_and_3d(ir, fl, m3d_master=m3d_master)
             dwg_path = os.path.join(out_dir, f"{idx:02d}_{fl.name}.dwg")
+            dwg_3d_path = os.path.join(floor_3d_dir, f"{idx:02d}_{fl.name}_三维.dwg")
             pdf_path = os.path.join(pdf_dir, f"{idx:02d}_{fl.name}.pdf") if build_pdf else None
             frame_cfg = {
                 "title": fl.name,
@@ -564,7 +589,14 @@ class UniversalFallbackCompiler:
                 "scale_text": ir.scale_text,
                 "project_name": ir.project_name,
             }
-            res = sheet.export_dwg_and_pdf(dwg_path, out_pdf=pdf_path, frame_cfg=frame_cfg, model_3d=m3d_local)
+            res = sheet.export_dwg_and_pdf(
+                dwg_path,
+                out_pdf=pdf_path,
+                frame_cfg=frame_cfg,
+                model_3d=m3d_local,
+                out_3d_dwg=dwg_3d_path,
+                hide_3d_in_plan_dwg=True,
+            )
             floor_outs.append(res)
             if pdf_path and os.path.exists(pdf_path):
                 pdf_list.append(pdf_path)

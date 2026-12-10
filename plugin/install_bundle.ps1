@@ -3,7 +3,7 @@ param(
     [string]$Target = "All",
     [string]$AcadDir = ""
 )
-# Build and install TianzhengNativeAI.bundle v0.6.0 (T20-First dual R23/R24 autoloader)
+# Build and install TianzhengNativeAI.bundle v0.7.1 (T20-First dual R23/R24 autoloader, Zero-RVA)
 $ErrorActionPreference = "Stop"
 
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -37,7 +37,7 @@ if ($installedSeries.Count -eq 0) {
 }
 
 Write-Host ""
-Write-Host "Installed TianzhengNativeAI.bundle v0.6.0 -> $BundleDir"
+Write-Host "Installed TianzhengNativeAI.bundle v0.7.1 -> $BundleDir"
 Write-Host "Active target series: $($installedSeries -join ', ')"
 Write-Host ""
 Write-Host "Next steps (Tianzheng T20 Primary / T30 Upward Compatible):"

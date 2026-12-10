@@ -3,7 +3,7 @@ name: tianzheng-cad-workflow
 description: Use when generating, editing, troubleshooting, or plotting Tianzheng T20/T30 or AutoCAD architectural CAD drawings (2D floor plans, elevations, sections, 3D BIM models, or GB/T 50001 A3 monochrome vector PDFs), or when resolving unclosed wall corners, staircase floor mismatches, T20/T30 version incompatibilities, font tofu glyphs, or GUI-blocking CAD automation.
 ---
 
-# Tianzheng T20-First Architectural CAD Workflow (v0.6.2)
+# Tianzheng T20-First Architectural CAD Workflow (v0.7.1)
 
 ## Overview
 
@@ -74,6 +74,11 @@ Full-sheet monochrome thumbnails hide flat 2D-only doors, missing 3D descending 
 | Extract native T20 prototype templates (once) | Type `TZAIGENPROTO` in T20 or call `client.extract_prototypes()` |
 | Check detected Tianzheng edition (`T20`/`T30`) & health | `TZAISTATUS` or `curl http://127.0.0.1:18924/health` |
 | Off-screen zero-UI native T20 cloning | `client.bg_new()` -> `bg_walls()` + `bg_objects("stair"/"column"/"opening", ...)` -> `bg_save(..., dwg_version="AC1027")` |
+| Direct native walls (no `unit_wall.dwg`) | `client.bg_walls(sid, segs)` with no `template_wall_dwg` (v0.7.0 `RXClass.Create` + `SetBaseCurve`) |
+| Make walls really cut door/window holes | `client.bind_openings(session_id=sid)` (diagonal walls + multi-story Z filter, idempotent) |
+| Native slab with stairwell holes / slope roof | `client.bg_slab(sid, pts, holes=[...])` / `client.bg_roof(sid, pts, slope_angle=30)` |
+| Persistent native column resize | `client.set_column_section(session_id=sid, width=400, depth=400)` or `diameter=500` |
+| Check native resolver health (symbols + offsets) | `client.native_status()` -> `core_symbols_resolved` must equal `core_symbols_total` |
 | One-click GB/T A3 monochrome vector PDF | Type `TZAIPLOT` in CAD or call `client.plot_booklet(...)` |
 
 ## Common Mistakes & Verified Fixes
@@ -91,6 +96,9 @@ Full-sheet monochrome thumbnails hide flat 2D-only doors, missing 3D descending 
 | Chinese labels render as `???` in PDF | Default `Standard` style uses SHX without bigfont | Set `Standard` and `GB_FS` to `simfang.ttf` (`FangSong`, charset `134`, XScale `0.78`) |
 | `accoreconsole.exe` `_-PLOT` rejects A3 paper name on Chinese AutoCAD | Paper display name is localized in `zh-CN` | Write `.scr` in `gb18030` with `ISO full bleed A3 (420.00 x 297.00 毫米)` |
 | Background worker fails on T20 because profile is hardcoded | Hardcoded `/p "TArch30V1"` fails on T20 installations | v0.6.0 auto-inherits active `CPROFILE` (or `TZAI_PROFILE` env var) |
+| `acad.exe` hard-crashes when calling native Tianzheng ops on T20 / CAD2020 / CAD2025 | v0.6.x hardcoded 37 `sys24x64`-only RVAs (all shift between builds) | v0.7.0 `TianzhengNativeResolver` resolves every method by exported MSVC mangled name (`GetProcAddress`), creates entities via `RXClass.Create()`, and auto-detects struct offsets (R25 shifts them by -8) |
+| Clone openings float in front of walls (no hole in 3D) | `TDbOpening` cloned without wall link | Call `bind_openings(session_id=sid)` after `bg_objects("opening", ...)`; check `bound == openings_found` |
+| 2F door bound to 1F wall in stacked master model | Binder ignored Z | v0.7.0 filters by `TWallData::GetElevation/GetHeight` span (`z_margin`, default 200mm) |
 
 ## Supporting References
 

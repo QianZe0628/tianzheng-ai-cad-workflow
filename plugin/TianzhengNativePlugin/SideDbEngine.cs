@@ -96,6 +96,26 @@ namespace TianzhengNativePlugin
             return false;
         }
 
+        private static void EnsureChineseTextStyle(Database db)
+        {
+            if (db == null || db.IsDisposed) return;
+            try
+            {
+                using (Transaction tr = db.TransactionManager.StartTransaction())
+                {
+                    TextStyleTable tst = (TextStyleTable)tr.GetObject(db.TextStyleTableId, OpenMode.ForRead);
+                    if (tst.Has("Standard"))
+                    {
+                        TextStyleTableRecord tsr = (TextStyleTableRecord)tr.GetObject(tst["Standard"], OpenMode.ForWrite);
+                        tsr.Font = new Autodesk.AutoCAD.GraphicsInterface.FontDescriptor("仿宋", false, false, 134, 0);
+                        tsr.XScale = 0.78;
+                    }
+                    tr.Commit();
+                }
+            }
+            catch { }
+        }
+
         private static void EnsureLayer(Database db, Transaction tr, string layerName, short colorIndex)
         {
             if (string.IsNullOrWhiteSpace(layerName)) return;
@@ -136,6 +156,9 @@ namespace TianzhengNativePlugin
                     {
                         db = new Database(true, true);
                     }
+
+                    // Ensure Chinese FangSong TTF font on Standard text style so Side-DB Chinese labels NEVER turn into "?????"
+                    EnsureChineseTextStyle(db);
 
                     string sid = string.IsNullOrWhiteSpace(customId)
                         ? ("bg_" + System.Threading.Interlocked.Increment(ref _seq))
@@ -500,13 +523,18 @@ namespace TianzhengNativePlugin
         }
 
         // =========================================================================
-        // 3. OFF-SCREEN NATIVE TIANZHENG TDbWall CLONING VIA TEMPLATE + GRIP STRETCH!
-        //    Attempts to create real TDbWall entities in a side Database with ZERO UI!
+        // 3. OFF-SCREEN NATIVE TIANZHENG TDbWall CREATION (DIRECT ZERO-PROTOTYPE + FALLBACK)
+        //    Fast path: creates real TDbWall directly via RXClass.Create() + SetBaseCurve
+        //               (no unit_wall.dwg needed, ~5-10x faster!).
+        //    Fallback : clones unit_wall.dwg prototype + GripPoints stretch when
+        //               template_wall_dwg is explicitly supplied or use_direct=false.
         // =========================================================================
         public static Dictionary<string, object> CloneWallsFromTemplate(Dictionary<string, object> args)
         {
             SideSession sess = GetSession(args);
-            string templateDwg = JsonHelper.GetString(args, "template_wall_dwg", "");
+            string explicitTemplate = JsonHelper.GetString(args, "template_wall_dwg", "");
+            bool useDirect = JsonHelper.GetBool(args, "use_direct", string.IsNullOrWhiteSpace(explicitTemplate));
+            string templateDwg = explicitTemplate;
             if (string.IsNullOrWhiteSpace(templateDwg))
             {
                 string dllDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) ?? "";
@@ -519,10 +547,10 @@ namespace TianzhengNativePlugin
             double elevation = JsonHelper.GetDouble(args, "elevation", 0.0);
             string usage = JsonHelper.GetString(args, "usage", "");
 
-            if (string.IsNullOrWhiteSpace(templateDwg) || !File.Exists(templateDwg))
-                throw new ArgumentException("template_wall_dwg not found (and bundled unit_wall.dwg missing).");
             if (segs.Count == 0)
                 throw new ArgumentException("walls array is required.");
+            if (!useDirect && (string.IsNullOrWhiteSpace(templateDwg) || !File.Exists(templateDwg)))
+                throw new ArgumentException("template_wall_dwg not found (and bundled unit_wall.dwg missing).");
 
             return (Dictionary<string, object>)CadDispatcher.InvokeOnIdle(() =>
             {
@@ -531,10 +559,71 @@ namespace TianzhengNativePlugin
                 int created = 0;
                 var errors = new List<string>();
                 var gripDebug = new List<string>();
+                string methodUsed = "prototype_clone";
 
                 try
                 {
                     HostApplicationServices.WorkingDatabase = dstDb;
+
+                    // ---- FAST PATH: direct zero-prototype native TDbWall creation ----
+                    if (useDirect)
+                    {
+                        bool directFailed = false;
+                        try
+                        {
+                            using (Transaction tr = dstDb.TransactionManager.StartTransaction())
+                            {
+                                BlockTable bt = (BlockTable)tr.GetObject(dstDb.BlockTableId, OpenMode.ForRead);
+                                BlockTableRecord ms = (BlockTableRecord)tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForWrite);
+
+                                var createdWalls = new List<Entity>();
+                                foreach (object obj in segs)
+                                {
+                                    var d = obj as Dictionary<string, object>;
+                                    if (d == null) continue;
+                                    double x1 = JsonHelper.GetDouble(d, "x1", 0);
+                                    double y1 = JsonHelper.GetDouble(d, "y1", 0);
+                                    double x2 = JsonHelper.GetDouble(d, "x2", 0);
+                                    double y2 = JsonHelper.GetDouble(d, "y2", 0);
+                                    if (Math.Sqrt((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1)) < 1.0)
+                                        continue;
+
+                                    Entity wEnt = NativeTianzhengOps.CreateWallNative(
+                                        dstDb, ms, tr, x1, y1, x2, y2, height, thickness, elevation, usage);
+                                    createdWalls.Add(wEnt);
+                                    created++;
+                                }
+                                NativeTianzhengOps.CleanupWallsNative(createdWalls);
+                                tr.Commit();
+                            }
+                            methodUsed = "native_direct_rxclass";
+                        }
+                        catch (Exception dex)
+                        {
+                            directFailed = true;
+                            created = 0;
+                            errors.Add("direct_wall_fallback: " + dex.Message);
+                        }
+
+                        if (!directFailed)
+                        {
+                            return new Dictionary<string, object>
+                            {
+                                { "ok", created > 0 },
+                                { "method", methodUsed },
+                                { "session_id", sess.Id },
+                                { "created_walls", created },
+                                { "walls_created", created },
+                                { "grip_info", gripDebug },
+                                { "notes", errors }
+                            };
+                        }
+
+                        if (string.IsNullOrWhiteSpace(templateDwg) || !File.Exists(templateDwg))
+                            throw new InvalidOperationException("Direct native TDbWall creation failed and no unit_wall.dwg fallback found: " + string.Join("; ", errors));
+                    }
+
+                    // ---- FALLBACK PATH: prototype clone + grip stretch ----
                     using (var srcDb = new Database(false, true))
                     {
                         srcDb.ReadDwgFile(templateDwg, FileOpenMode.OpenForReadAndAllShare, true, "");
@@ -673,8 +762,10 @@ namespace TianzhengNativePlugin
                 return new Dictionary<string, object>
                 {
                     { "ok", created > 0 },
+                    { "method", methodUsed },
                     { "session_id", sess.Id },
                     { "created_walls", created },
+                    { "walls_created", created },
                     { "grip_info", gripDebug },
                     { "notes", errors }
                 };
@@ -845,17 +936,27 @@ namespace TianzhengNativePlugin
                                     bool isColumn = entClass.IndexOf("TDbColumn", StringComparison.OrdinalIgnoreCase) >= 0;
                                     bool isOpening = entClass.IndexOf("TDbOpening", StringComparison.OrdinalIgnoreCase) >= 0;
 
-                                    // For TDbOpening, intercept native Kind / Quadrant / ClearStyle2d / ClearStyle3d
-                                    // so a single prototype can become a native Window (Kind=1), Door (Kind=0), or WallHole (Kind=2).
+                                    // For TDbOpening, intercept native Kind / SubKind / Quadrant / ClearStyle2d / ClearStyle3d
+                                    // and automatically bind real native 2D+3D BlockTableRecords (window / double / sliding / garage)
+                                    // so 3D views NEVER show empty wall holes!
                                     if (isOpening && props.Count > 0)
                                     {
                                         int? opKind = null, opQuad = null;
                                         bool? clear2d = null, clear3d = null;
+                                        string opSubKind = null;
+                                        string styleProfile = null;
                                         foreach (var kv in props)
                                         {
                                             if (string.Equals(kv.Key, "OpeningKind", StringComparison.OrdinalIgnoreCase) ||
                                                 string.Equals(kv.Key, "Kind", StringComparison.OrdinalIgnoreCase))
+                                            {
                                                 opKind = NativeTianzhengOps.ParseOpeningKind(kv.Value);
+                                                if (string.IsNullOrWhiteSpace(opSubKind))
+                                                    opSubKind = NativeTianzhengOps.InferDefaultSubKind(kv.Value);
+                                                styleProfile = NativeTianzhengOps.InferOpeningStyleProfile(kv.Value);
+                                            }
+                                            else if (string.Equals(kv.Key, "SubKind", StringComparison.OrdinalIgnoreCase))
+                                                opSubKind = Convert.ToString(kv.Value);
                                             else if (string.Equals(kv.Key, "Quadrant", StringComparison.OrdinalIgnoreCase))
                                                 opQuad = Convert.ToInt32(kv.Value);
                                             else if (string.Equals(kv.Key, "ClearStyle2d", StringComparison.OrdinalIgnoreCase))
@@ -863,13 +964,25 @@ namespace TianzhengNativePlugin
                                             else if (string.Equals(kv.Key, "ClearStyle3d", StringComparison.OrdinalIgnoreCase))
                                                 clear3d = Convert.ToBoolean(kv.Value);
                                         }
-                                        if (opKind.HasValue || opQuad.HasValue || clear2d.HasValue || clear3d.HasValue)
+                                        if (opKind.HasValue || opQuad.HasValue || clear2d.HasValue || clear3d.HasValue || !string.IsNullOrWhiteSpace(opSubKind))
                                         {
-                                            bool doC2 = clear2d.HasValue ? clear2d.Value : (opKind.HasValue && opKind.Value != 0);
-                                            bool doC3 = clear3d.HasValue ? clear3d.Value : (opKind.HasValue && opKind.Value != 0);
+                                            bool isExplicitHole = (styleProfile == "hole") || (opKind.HasValue && opKind.Value == 2);
+                                            bool doC2 = clear2d.HasValue ? clear2d.Value : isExplicitHole;
+                                            bool doC3 = clear3d.HasValue ? clear3d.Value : isExplicitHole;
                                             try
                                             {
-                                                NativeTianzhengOps.ConfigureOpeningNative(ent, opKind, opQuad, doC2, doC3);
+                                                NativeTianzhengOps.ConfigureOpeningNative(ent, opKind, opQuad, doC2, doC3, opSubKind);
+                                                if (!isExplicitHole && !string.IsNullOrWhiteSpace(styleProfile) && styleProfile != "door_single")
+                                                {
+                                                    ObjectId s2Id, s3Id;
+                                                    if (NativeTianzhengOps.EnsureNativeOpeningStyleBlocks(dstDb, tr, styleProfile, out s2Id, out s3Id))
+                                                    {
+                                                        NativeTianzhengOps.AssignOpeningStyleIds(
+                                                            ent,
+                                                            clear2d.HasValue && clear2d.Value ? ObjectId.Null : s2Id,
+                                                            clear3d.HasValue && clear3d.Value ? ObjectId.Null : s3Id);
+                                                    }
+                                                }
                                             }
                                             catch (Exception oex)
                                             {
@@ -939,6 +1052,7 @@ namespace TianzhengNativePlugin
                                                     if (isOpening && (
                                                         string.Equals(kv.Key, "OpeningKind", StringComparison.OrdinalIgnoreCase) ||
                                                         string.Equals(kv.Key, "Kind", StringComparison.OrdinalIgnoreCase) ||
+                                                        string.Equals(kv.Key, "SubKind", StringComparison.OrdinalIgnoreCase) ||
                                                         string.Equals(kv.Key, "Quadrant", StringComparison.OrdinalIgnoreCase) ||
                                                         string.Equals(kv.Key, "ClearStyle2d", StringComparison.OrdinalIgnoreCase) ||
                                                         string.Equals(kv.Key, "ClearStyle3d", StringComparison.OrdinalIgnoreCase)))
