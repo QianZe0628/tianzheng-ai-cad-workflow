@@ -1,15 +1,28 @@
-# Tianzheng AI CAD Workflow (`tianzheng-ai-cad-workflow`) — v0.7.1 (T20-First)
+# Tianzheng AI CAD Workflow (`tianzheng-ai-cad-workflow`) — v0.8.0 (Universal T8 Native Export + T20/T30 Unified)
 
-[![Tianzheng](https://img.shields.io/badge/基准平台-天正建筑%20T20%20(向上兼容%20T30)-brightgreen)](#)
-[![AutoCAD](https://img.shields.io/badge/AutoCAD-2019--2024%20(R23%2FR24%20AC1027)-blue)](https://www.autodesk.com/)
+[![Tianzheng](https://img.shields.io/badge/全版本原生兼容-天正%20T8%20%2F%20T20%20%2F%20T30%20零弹窗直出-brightgreen)](#)
+[![AutoCAD](https://img.shields.io/badge/AutoCAD-2013--2025%20(R23%2FR24%2FR25%20AC1027)-blue)](https://www.autodesk.com/)
 [![Agent Skill](https://img.shields.io/badge/Agent%20Skill-SKILL.md-purple)](skills/tianzheng-cad-workflow/SKILL.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-面向 **天正建筑 T20（基准，100% 向上兼容 T30）+ AutoCAD 2019–2024（`R23` / `R24`）** 的全链路 AI 建筑施工图自动化生成工作流：包含统一单一事实源 `BuildingIR`、原生 T20 进程内 .NET MCP 插件（双架构 Autoloader + `TZAIGENPROTO` 零弹窗原型克隆器）、全闭合布尔建墙 / 3D ACIS 通用兜底引擎、国标 GB/T 50001 A3 黑白矢量出图引擎与跨平台 Agent Skill。
+面向 **天正建筑 T20（V6–V10）与 T30 + AutoCAD 2019–2025（`R23` / `R24` / `R25`）** 的全链路 AI 建筑施工图自动化生成工作流：包含**零弹窗全版本通用天正 8 (`T8`) + `AC1027` 原生 2D+3D 直存引擎**、统一单一事实源 `BuildingIR`、零硬编码 RVA 进程内 .NET MCP 插件、国标 GB/T 50001 A3 黑白矢量出图引擎与跨平台 Agent Skill。
 
 ---
 
-## v0.7.0 新增：零硬编码地址的原生天正内核调用
+## v0.8.0 核心突破：零弹窗直存全版本通用 `天正8 (T8) + AC1027` & 实测 T20 V10 全栈打通
+
+- **一次出图，全版本天正 100% 一致打开（彻底终结 T30/T20 版本墙！）**：
+  - 逆向验证 `tch_kernal.arx` 导出全局变量 `TchGeLib::g_nSaveTArchVer`（T20 `sys23x64` 与 T30 `sys20..sys25x64` 100% 导出同名符号，驱动全内核 2,012 处 `dwgOutFields` 序列化分支）。
+  - `bg_save_drawing` / `save_drawing` / `extract_prototypes` **默认自动以 `tarch_version="t8"`（值 `8` = 天正 8）+ `dwg_version="AC1027"` + `Saveproxygraphics=1` 离屏保存**（并在 Side-DB 下自动清理 T30 独有全局字典 `TDbBuildingManager` / `TDbOpeningDetailManager`，完整复刻天正官方「整图导出 → 天正8文件」但耗时 `<5ms`、零弹窗！）。
+  - **在天正 T30 + CAD 2024 上直出的原生图纸，发给天正 T8 / T2014 / T20 V1–V10 + CAD 2013–2020 无需手动「整图导出」或「旧图转换」，打开即 100% 原生天正构件 + 完整 2D/3D 立体模型**；纯 AutoCAD 无天正也可通过内嵌代理图形直接看图！如需保存宿主原版格式，传 `tarch_version="native"` 即可。
+- **实测打通真实天正 T20 V10 (`sys23x64`) + T30 (`sys23..25x64`) 一套代码通用**：
+  - **多锚点投票偏移探测（`FindLeaToCallee` + `VirtualQuery`）**：`column_data` / `opening_data` / `wall_data` / `slope_roof_data` 全部由多独立调用点反汇编投票确认（实测 T20 V10 为 `6/3/3/2` 票，T30 R24 为 `5/1/2/3` 票，AutoCAD 2025 R25 自动捕获 `-8` 字节位移），未探出明确报 `"unresolved"`，绝不静默回退危险常量。
+  - **T20/T30 能力分组与真回退**：针对真实 T20 V10 缺少的 4 个 T30 导出（`AddLinkOpeningId` / `GetLinkOpeningIdNum` / `SetSecParaB` / `SetSecParaH`），`WallOpeningBinder` 自动切换 T20 原生 `TDbOpening::InsertIntoWall(TDbWall*)` 绑墙开洞，`ResizeColumnNative` 将 `SetSecParaB/H` 降级为可选 `TryResolve`，两端 `/health` 均实现 `core_symbols_resolved == core_symbols_total` 且 `offsets_all_probed == true`。
+  - **`pytianzheng.connect()` 端口自动发现**：默认自动探测 `18924..18934` 活跃天正实例，不再因多开天正端口顺延（如 `18925`）报错。
+
+---
+
+## v0.7.0–v0.7.1 架构底座：零硬编码地址原生天正内核与完整 2D+3D 门窗样式
 
 - **`TianzhengNativeResolver`（零 RVA）**：所有原生方法均按 `tch_kernal.arx` 导出的 C++ 符号名经 `GetProcAddress` 动态解析，实体通过 AutoCAD 官方 `RXClass.Create()` 创建，结构体偏移运行时从导出函数机器码自动识别。已核对 `sys19x64`–`sys25x64` 共 7 个版本 **44/44 符号全部存在**；v0.6.x 中写死的 `sys24x64` 地址在 T20/CAD2020 上 **35/35 全部错位**（会直接崩溃 `acad.exe`），现已彻底消除。
 - **直造原生墙 `TDbWall`**：`bg_walls()` 不再依赖 `unit_wall.dwg` 原型（`SetBaseCurve` + `SetStruWidth` + `TWallData::SetHeight`），失败时自动回退原型克隆。

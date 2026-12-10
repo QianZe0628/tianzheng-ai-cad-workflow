@@ -4,13 +4,11 @@
 //
 // Calls Tianzheng's exported tch_kernal.arx methods dynamically by MSVC
 // mangled name (zero hardcoded RVAs; works across R20-R25+ / T20 & T30):
-//   - TDbOpening::GetLinkOpeningIdNum()      (idempotency check)
-//   - TDbOpening::ResetLinkOpeningId()       (when force_rebind=true)
-//   - TDbOpening::AddLinkOpeningId(wallId)   (opening -> wall link)
-//   - TDbWall::AddOpeningId(openingId)       (wall -> opening cutout)
-//   - TDbOpening::UpdateOwnerWallGraphic()   (refresh wall cut graphics)
+//   - T30 path: TDbOpening::AddLinkOpeningId(wallId) + TDbWall::AddOpeningId(openingId)
+//   - T20 path: TDbOpening::InsertIntoWall(TDbWall*) + TDbWall::AddOpeningId(openingId)
+//   - Optional: TDbOpening::GetLinkOpeningIdNum / ResetLinkOpeningId / UpdateOwnerWallGraphic
 //
-// Improvements over v0.6:
+// Features:
 //   1. Zero hardcoded RVAs or dead P/Invokes (delegates to TianzhengNativeResolver).
 //   2. True wall centerline via GetGripPoints() -> supports diagonal/angled walls.
 //   3. Vertical Z elevation span matching via TWallData::GetElevation/GetHeight
@@ -42,6 +40,10 @@ namespace TianzhengNativePlugin
 
         [UnmanagedFunctionPointer(CallingConvention.Winapi)]
         private delegate void Del_VoidThis(IntPtr self);
+
+        // T20 path: ErrorStatus TDbOpening::InsertIntoWall(TDbWall*)
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+        private delegate int Del_InsertIntoWall(IntPtr self, IntPtr pWall);
 
         private sealed class WallSeg
         {
@@ -86,11 +88,6 @@ namespace TianzhengNativePlugin
             return false;
         }
 
-        /// <summary>
-        /// Extract exact wall axis endpoints (works for BOTH orthogonal AND angled/diagonal walls!)
-        /// using the farthest grip-point pair from TDbWall.GetGripPoints, falling back to AABB only
-        /// if grip points are unavailable.
-        /// </summary>
         private static bool TryWallCenterline(Entity e, out WallSeg seg)
         {
             seg = new WallSeg { Id = e.ObjectId };
@@ -144,7 +141,6 @@ namespace TianzhengNativePlugin
             }
             catch { }
 
-            // Fallback: AABB centerline (orthogonal walls only)
             double a, b, c, d;
             if (!TryExtents(e, out a, out b, out c, out d)) return false;
             double ex = c - a, ey = d - b;
@@ -203,15 +199,6 @@ namespace TianzhengNativePlugin
             return false;
         }
 
-        /// <summary>
-        /// MCP tool: bind_openings_to_walls
-        /// Args:
-        ///   session_id   : optional Side-DB session id (empty -> active document)
-        ///   tolerance    : max perpendicular distance (mm) from opening centre to wall axis (default 260)
-        ///   z_margin     : vertical tolerance (mm) around wall [zMin, zMax] span (default 200)
-        ///   dry_run      : if true, report planned bindings without mutating entities
-        ///   force_rebind : if true, re-bind openings even when GetLinkOpeningIdNum() > 0
-        /// </summary>
         public static Dictionary<string, object> Bind(Dictionary<string, object> args)
         {
             string sessionId = JsonHelper.GetString(args, "session_id", "");
@@ -224,8 +211,20 @@ namespace TianzhengNativePlugin
             {
                 var fnAddOpening = TianzhengNativeResolver.Resolve<Del_AddOpeningId>(
                     TianzhengNativeResolver.SYM_Wall_AddOpeningId);
-                var fnAddLink = TianzhengNativeResolver.Resolve<Del_AddLinkOpeningId>(
-                    TianzhengNativeResolver.SYM_Opening_AddLinkOpeningId);
+
+                Del_AddLinkOpeningId fnAddLink = null;
+                bool t20InsertMode = !TianzhengNativeResolver.TryResolve<Del_AddLinkOpeningId>(
+                    TianzhengNativeResolver.SYM_Opening_AddLinkOpeningId, out fnAddLink);
+                Del_InsertIntoWall fnInsert = null;
+                if (t20InsertMode)
+                {
+                    TianzhengNativeResolver.TryResolve<Del_InsertIntoWall>(
+                        TianzhengNativeResolver.SYM_Opening_InsertIntoWall, out fnInsert);
+                    if (fnInsert == null)
+                        throw new NotSupportedException(
+                            "Neither TDbOpening::AddLinkOpeningId (T30) nor TDbOpening::InsertIntoWall (T20) "
+                            + "is available in tch_kernal.arx; cannot bind openings to walls.");
+                }
 
                 Del_GetLinkOpeningIdNum fnGetLinkNum;
                 TianzhengNativeResolver.TryResolve<Del_GetLinkOpeningIdNum>(
@@ -305,7 +304,6 @@ namespace TianzhengNativePlugin
                             {
                                 WallSeg w = walls[j];
 
-                                // Multi-story Z elevation guard: opening must fall inside host wall's vertical span
                                 if (o.HasZ && w.HasZSpan)
                                 {
                                     if (o.Cz < w.ZMin - zMargin || o.Cz > w.ZMax - 50.0 + zMargin)
@@ -323,7 +321,6 @@ namespace TianzhengNativePlugin
                                 double dist = Math.Sqrt((o.Cx - px) * (o.Cx - px) + (o.Cy - py) * (o.Cy - py));
                                 if (dist > tol) continue;
 
-                                // Prefer closest XY distance, tie-breaking by closest base Z
                                 double zPenalty = (o.HasZ && w.HasZSpan) ? Math.Abs(o.Cz - w.ZMin) * 0.001 : 0.0;
                                 double score = dist + zPenalty;
                                 if (score < bestScore)
@@ -367,7 +364,6 @@ namespace TianzhengNativePlugin
                                 IntPtr pWall = wallEnt.UnmanagedObject;
                                 if (pOp == IntPtr.Zero || pWall == IntPtr.Zero) { failed++; continue; }
 
-                                // Idempotency check: skip already-linked openings unless force_rebind=true
                                 if (fnGetLinkNum != null)
                                 {
                                     int existingLinks = fnGetLinkNum(pOp);
@@ -388,8 +384,10 @@ namespace TianzhengNativePlugin
                                 IntPtr opIdPtr = o.Id.OldIdPtr;
                                 IntPtr wallIdPtr = walls[bestIdx].Id.OldIdPtr;
 
-                                int es1 = fnAddLink(pOp, wallIdPtr);     // opening -> wall
-                                int es2 = fnAddOpening(pWall, opIdPtr);  // wall -> opening
+                                int es1 = t20InsertMode
+                                    ? fnInsert(pOp, pWall)
+                                    : fnAddLink(pOp, wallIdPtr);
+                                int es2 = fnAddOpening(pWall, opIdPtr);
 
                                 if (es1 == 0 && es2 == 0)
                                 {
@@ -413,14 +411,14 @@ namespace TianzhengNativePlugin
                                     try { opEnt.RecordGraphicsModified(true); } catch { }
                                     try { wallEnt.RecordGraphicsModified(true); } catch { }
                                     if (notes.Count < 8)
-                                        notes.Add(string.Format("partial bind opening {0} -> wall {1}: AddLink={2} AddOpeningId={3}",
+                                        notes.Add(string.Format("partial bind opening {0} -> wall {1}: link={2} AddOpeningId={3}",
                                             o.Id.Handle, walls[bestIdx].Id.Handle, es1, es2));
                                 }
                                 else
                                 {
                                     failed++;
                                     if (notes.Count < 8)
-                                        notes.Add(string.Format("opening {0}: AddLink={1} AddOpeningId={2}",
+                                        notes.Add(string.Format("opening {0}: link={1} AddOpeningId={2}",
                                             o.Id.Handle, es1, es2));
                                 }
                             }
@@ -437,6 +435,7 @@ namespace TianzhengNativePlugin
                         {
                             { "ok", failed == 0 && partial == 0 },
                             { "resolution_mode", "dynamic_pe_export_zero_rva" },
+                            { "bind_mode", t20InsertMode ? "t20_insert_into_wall" : "t30_add_link_opening_id" },
                             { "dry_run", dryRun },
                             { "force_rebind", forceRebind },
                             { "walls_found", walls.Count },

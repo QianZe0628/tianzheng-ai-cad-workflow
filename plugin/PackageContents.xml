@@ -3,7 +3,7 @@
                     AutodeskProduct="AutoCAD"
                     ProductType="Application"
                     Name="TianzhengNativeAI"
-                    AppVersion="0.7.1"
+                    AppVersion="0.8.0"
                     Description="In-process native Tianzheng T20 (R23/R24) &amp; T30 / AutoCAD AI MCP Engine with Prototype Cloner, Dual Background Modes &amp; GB/T A3 PDF Plotter"
                     Author="QianZe0628">
   <CompanyDetails Name="TianzhengNativeAI" />
@@ -13,9 +13,9 @@
   <Components Description="Tianzheng T20 + AutoCAD 2019-2020 (R23, Primary Baseline)">
     <RuntimeRequirements OS="Win64" Platform="AutoCAD*" SeriesMin="R23.0" SeriesMax="R23.1" />
     <ComponentEntry AppName="TianzhengNativePlugin_R23"
-                    Version="0.7.1"
+                    Version="0.8.0"
                     ModuleName="./Contents/Win64_R23/TianzhengNativePlugin.dll"
-                    AppDescription="Native Tianzheng T20 MCP Server v0.7.1 (R23: Zero-RVA Resolver + Direct TDbWall/Slab/Roof + Native 2D/3D Openings)"
+                    AppDescription="Native Tianzheng T20 MCP Server v0.8.0 (R23: Zero-RVA Voting Resolver + Auto T8 Universal Save + Direct TDbWall/Slab/Roof)"
                     LoadOnAutoCADStartup="True">
       <Commands GroupName="TZAI_CMDS_R23">
         <Command Local="TZAISTART" Global="TZAISTART" />
@@ -37,9 +37,9 @@
   <Components Description="Tianzheng T20 V8-V10 &amp; T30 + AutoCAD 2021-2024 (R24, Upward Compatible)">
     <RuntimeRequirements OS="Win64" Platform="AutoCAD*" SeriesMin="R24.0" SeriesMax="R24.3" />
     <ComponentEntry AppName="TianzhengNativePlugin_R24"
-                    Version="0.7.1"
+                    Version="0.8.0"
                     ModuleName="./Contents/Win64_R24/TianzhengNativePlugin.dll"
-                    AppDescription="Native Tianzheng T20/T30 MCP Server v0.7.1 (R24: Zero-RVA Resolver + Direct TDbWall/Slab/Roof + Native 2D/3D Openings)"
+                    AppDescription="Native Tianzheng T20/T30 MCP Server v0.8.0 (R24: Zero-RVA Voting Resolver + Auto T8 Universal Save + Direct TDbWall/Slab/Roof)"
                     LoadOnAutoCADStartup="True">
       <Commands GroupName="TZAI_CMDS_R24">
         <Command Local="TZAISTART" Global="TZAISTART" />

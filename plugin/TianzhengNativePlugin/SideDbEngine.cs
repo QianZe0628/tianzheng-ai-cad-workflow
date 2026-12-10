@@ -1378,24 +1378,26 @@ namespace TianzhengNativePlugin
             string path = JsonHelper.GetString(args, "path", "");
             bool closeAfter = JsonHelper.GetBool(args, "close_after", false);
             string dwgVerStr = JsonHelper.GetString(args, "dwg_version", "AC1027");
+            string tarchVerStr = JsonHelper.GetString(args, "tarch_version", "t8");
+            bool proxyGraphics = JsonHelper.GetBool(args, "proxy_graphics", true);
             if (string.IsNullOrWhiteSpace(path))
                 throw new ArgumentException("path is required.");
 
-            DwgVersion saveVer = DwgVersion.AC1027; // AutoCAD 2013-2024 & Tianzheng T20/T30 compatible!
-            if (string.Equals(dwgVerStr, "current", StringComparison.OrdinalIgnoreCase)) saveVer = DwgVersion.Current;
-            else if (string.Equals(dwgVerStr, "AC1032", StringComparison.OrdinalIgnoreCase)) saveVer = DwgVersion.AC1032;
-            else if (string.Equals(dwgVerStr, "AC1024", StringComparison.OrdinalIgnoreCase)) saveVer = DwgVersion.AC1024;
+            DwgVersion saveVer = TianzhengNativeResolver.ParseDwgVersion(dwgVerStr);
 
             return (Dictionary<string, object>)CadDispatcher.InvokeOnIdle(() =>
             {
                 Database prevDb = HostApplicationServices.WorkingDatabase;
                 try
                 {
-                    string dir = Path.GetDirectoryName(path);
-                    if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
-                        Directory.CreateDirectory(dir);
                     HostApplicationServices.WorkingDatabase = sess.Db;
-                    sess.Db.SaveAs(path, saveVer);
+                    var saveMeta = TianzhengNativeResolver.SaveDatabaseUniversal(
+                        sess.Db,
+                        path,
+                        saveVer,
+                        tarchVerStr,
+                        proxyGraphics,
+                        cleanFutureDicts: true);
                     sess.LastSavedPath = path;
                     if (closeAfter)
                     {
@@ -1404,7 +1406,7 @@ namespace TianzhengNativePlugin
                             removed.Db.Dispose();
                     }
                     long size = File.Exists(path) ? new FileInfo(path).Length : 0;
-                    return new Dictionary<string, object>
+                    var resp = new Dictionary<string, object>
                     {
                         { "ok", true },
                         { "session_id", sess.Id },
@@ -1412,6 +1414,8 @@ namespace TianzhengNativePlugin
                         { "bytes", size },
                         { "closed", closeAfter }
                     };
+                    foreach (var kv in saveMeta) resp[kv.Key] = kv.Value;
+                    return resp;
                 }
                 finally
                 {

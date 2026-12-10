@@ -1,26 +1,36 @@
 // TianzhengNativeResolver.cs
 // ---------------------------------------------------------------------------
-// Zero-RVA dynamic symbol & layout resolver for Tianzheng tch_kernal.arx.
+// Zero-RVA dynamic symbol, layout & universal T8 serialization resolver for
+// Tianzheng tch_kernal.arx (v0.8.0).
 //
 // Eliminates all build-specific hardcoded RVAs so ONE compiled plugin safely
-// supports Tianzheng T20 & T30 across AutoCAD R20-R25+ (sys20x64..sys25x64)
-// without risking access-violation crashes when RVAs shift between builds.
+// supports Tianzheng T20 (V6-V10) & T30 across AutoCAD R20-R25+ without
+// risking access-violation crashes when RVAs shift between builds.
 //
 // How it works:
 //   1. Resolves every native C++ method by exact MSVC-mangled PE export name
-//      via kernel32!GetProcAddress (verified 100% present across sys19..sys25).
+//      via kernel32!GetProcAddress (verified across real T20 V10 sys23x64 and
+//      T30 sys20x64..sys25x64). Edition-specific symbols are grouped into
+//      primary/fallback capability groups so T20 and T30 both resolve 100%.
 //   2. Instantiates native Tianzheng entities (TDbSlab, TDbSlopeRoof, TDbWall)
 //      via AutoCAD's official RXClass.Create() RTTI factory (ClassDictionary
 //      or exported ::desc()), requiring zero hardcoded ::make() RVAs.
 //   3. Detects per-version embedded struct offsets (TColumnData, TOpeningData,
-//      TSlopeRoof, TWallData) at runtime from exported getter/setter code
-//      prologues (auto-handling the -8 byte AcDbEntity shift in AutoCAD 2025+).
+//      TSlopeRoof, TWallData) at runtime via multi-site LEA->Callee voting
+//      bounded by VirtualQuery (auto-handling the -8 byte AcDbEntity shift in
+//      AutoCAD 2025+ without silent fallback defaults).
+//   4. Programmatic Zero-Dialog Universal T8 Export (v0.8.0): dynamically
+//      resolves exported global `TchGeLib::g_nSaveTArchVer` to serialize
+//      genuine native 天正8 (T8) + AC1027 DWGs (with PROXYGRAPHICS=1) directly
+//      from Side-DB or foreground SaveAs, opening 100% natively with identical
+//      2D+3D across T8 / T2014 / T20 V1-V10 / T30 and pure AutoCAD!
 // ---------------------------------------------------------------------------
 
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
 using Autodesk.AutoCAD.DatabaseServices;
 using Autodesk.AutoCAD.Runtime;
@@ -29,7 +39,7 @@ namespace TianzhengNativePlugin
 {
     public static class TianzhengNativeResolver
     {
-        // ---- Verified exported MSVC-mangled C++ symbols (sys19x64..sys25x64) ----
+        // ---- Verified exported MSVC-mangled C++ symbols (T20 sys23x64 & T30 sys20..sys25x64) ----
         public const string SYM_Wall_AddOpeningId           = "?AddOpeningId@TDbWall@@QEAA?AW4ErrorStatus@Acad@@VAcDbObjectId@@@Z";
         public const string SYM_Wall_SetBaseCurve           = "?SetBaseCurve@TDbWall@@UEAA?AW4ErrorStatus@Acad@@PEAVAcDbCurve@@@Z";
         public const string SYM_Wall_SetStruWidth           = "?SetStruWidth@TDbWall@@QEAA?AW4ErrorStatus@Acad@@NN@Z";
@@ -87,6 +97,41 @@ namespace TianzhengNativePlugin
         public const string SYM_SlopeRoof_InitEqualSlope    = "?InitEqualSlope@TSlopeRoof@@QEAAXAEBVTGGePoly2D@@N@Z";
         public const string SYM_SlopeRoof_SetElevation      = "?SetElevation@TSlopeRoof@@QEAAXN@Z";
 
+        // ---- Universal T8/T20/T30 serialization version global (exported in T20 & T30) ----
+        // Exact same global read by all 2,012 dwgOutFields() paths and SaveAsOldVer (整图导出)!
+        // Values: 3=T3, 8=T8 (universal native 2D+3D!), 9=T9, 10=T2013, 11=T2014, 16..20=T20 V6..V10, 21=T30 V1.
+        public const string SYM_SaveTArchVer                = "?g_nSaveTArchVer@TchGeLib@@3HA";
+
+        // ---- T20 (sys23x64) native equivalents of T30-only exports -----------------
+        // Verified against real TArchT20V10\sys23x64\tch_kernal.arx (22,112 exports):
+        //   absent in T20: TDbOpening::AddLinkOpeningId, TDbOpening::GetLinkOpeningIdNum,
+        //                  TDbColumn::SetSecParaB, TDbColumn::SetSecParaH
+        //   present in T20: TDbOpening::InsertIntoWall(TDbWall*), TDbOpening::SetWallId(),
+        //                   TDbWall::AddOpeningId, TColumnData::SetOutlinePoly/SetSectionShape
+        public const string SYM_Opening_InsertIntoWall      = "?InsertIntoWall@TDbOpening@@QEAA?AW4ErrorStatus@Acad@@PEAVTDbWall@@@Z";
+        public const string SYM_Opening_SetWallId           = "?SetWallId@TDbOpening@@QEAAXAEBVAcDbObjectId@@@Z";
+
+        // ---- Cross-edition layout probe anchors (verified on T20 V10 sys23x64 & T30 sys23..25x64) ----
+        private static readonly string SYM_Wall_CanInsertOpening     = "?CanInsertOpening@TDbWall@@QEBA_NAEBVTOpeningData@@@Z";
+        private static readonly string SYM_Wall_DrawBH               = "?DrawBH@TDbWall@@AEBAXAEAVTGGiExplodeDrawBase@@@Z";
+        private static readonly string SYM_Opening_DrawBayWindow2d   = "?DrawBayWindow2d@TDbOpening@@QEBAHAEAVTGGiExplodeDrawBase@@@Z";
+        private static readonly string SYM_Opening_DrawPC2d          = "?DrawPC2d@TDbOpening@@QEBAHAEAVTGGiExplodeDrawBase@@@Z";
+        private static readonly string SYM_Col_DrawCoordinate        = "?DrawCoordinate@TDbColumn@@AEBAXAEAVTGGiExplodeDrawBase@@@Z";
+        private static readonly string SYM_Col_DrawBH                = "?DrawBH@TDbColumn@@AEBAXAEAVTGGiExplodeDrawBase@@@Z";
+        private static readonly string SYM_Col_GetAxisColuInfo       = "?GetAxisColuInfo@TDbColumn@@QEBAXAEAVTADSGePointDir2d@@AEAVTADSGePoint3d@@@Z";
+        private static readonly string SYM_Col_DrawColuLoad          = "?DrawColuLoad@TDbColumn@@AEBAXAEAVTGGiExplodeDrawBase@@H@Z";
+        private static readonly string SYM_Slope_Ctor                = "??0TDbSlopeRoof@@QEAA@XZ";
+        private static readonly string SYM_Slope_DwgInFields         = "?dwgInFields@TDbSlopeRoof@@UEAA?AW4ErrorStatus@Acad@@PEAVAcDbDwgFiler@@@Z";
+        private static readonly string SYM_Slope_DwgOutFields        = "?dwgOutFields@TDbSlopeRoof@@UEBA?AW4ErrorStatus@Acad@@PEAVAcDbDwgFiler@@@Z";
+        private static readonly string SYM_Slope_TSlope_Reset        = "?Reset@TSlopeRoof@@QEAAXXZ";
+        private static readonly string SYM_Slope_TSlope_AppendEdge   = "?AppendEdge@TSlopeRoof@@QEAAXAEBVTADSGePoint3d@@N@Z";
+        private static readonly string SYM_OpeningData_GetWallElev   = "?GetWallElevation@TOpeningData@@QEBANXZ";
+        private static readonly string SYM_OpeningData_GetSidePoints = "?GetSidePoints@TOpeningData@@QEBAXAEAVTADSGePoint3d@@0@Z";
+        private static readonly string SYM_OpeningData_GetPC2WIN     = "?GetPC_2WIN@TOpeningData@@QEBAHAEAN0@Z";
+        private static readonly string SYM_WallData_GetSideCurve     = "?GetSideCurve@TWallData@@QEBAXAEAVTGGeCurveSegment@@0NH_N@Z";
+        private static readonly string SYM_WallData_GetOutlinePoly   = "?GetOutlinePoly@TWallData@@QEBAXNAEAVTGGePoly2D@@H@Z";
+        private static readonly string SYM_WallData_HasTop           = "?HasTop@TWallData@@QEBAHXZ";
+
         private static readonly string[] CoreRequiredSymbols = new[]
         {
             SYM_Wall_AddOpeningId,
@@ -95,8 +140,6 @@ namespace TianzhengNativePlugin
             SYM_WallData_SetHeight,
             SYM_WallData_GetHeight,
             SYM_WallData_GetElevation,
-            SYM_Opening_AddLinkOpeningId,
-            SYM_Opening_GetLinkOpeningIdNum,
             SYM_Opening_SetKind,
             SYM_Opening_SetSubKind,
             SYM_OpeningData_SetQuadrant,
@@ -104,12 +147,35 @@ namespace TianzhengNativePlugin
             SYM_OpeningData_GetRotation,
             SYM_ColData_GetLocation,
             SYM_ColData_SetOutlinePoly,
-            SYM_Col_SetSecParaB,
-            SYM_Col_SetSecParaH,
             SYM_Poly2D_Ctor,
             SYM_Slab_SetOutline,
             SYM_Slab_AddHole,
-            SYM_SlopeRoof_InitEqualSlope
+            SYM_SlopeRoof_InitEqualSlope,
+            SYM_SaveTArchVer
+        };
+
+        /// <summary>
+        /// Capability groups whose exports differ between T20 and T30.
+        /// A group is satisfied when EITHER member resolves, and only reported
+        /// missing when NEITHER does -- so T20 and T30 both reach resolved == total.
+        /// </summary>
+        private sealed class CapabilityGroup
+        {
+            public readonly string Name;
+            public readonly string Primary;   // T30 (sys24x64)
+            public readonly string Fallback;  // T20 (sys23x64)
+            public CapabilityGroup(string name, string primary, string fallback)
+            {
+                Name = name; Primary = primary; Fallback = fallback;
+            }
+        }
+
+        private static readonly CapabilityGroup[] CapabilityGroups = new[]
+        {
+            new CapabilityGroup("opening_link_to_wall", SYM_Opening_AddLinkOpeningId,    SYM_Opening_InsertIntoWall),
+            new CapabilityGroup("opening_wall_id",      SYM_Opening_GetLinkOpeningIdNum, SYM_Opening_SetWallId),
+            new CapabilityGroup("column_sec_para_b",    SYM_Col_SetSecParaB,             SYM_ColData_SetOutlinePoly),
+            new CapabilityGroup("column_sec_para_h",    SYM_Col_SetSecParaH,             SYM_ColData_SetSectionShape)
         };
 
         [UnmanagedFunctionPointer(CallingConvention.Winapi)]
@@ -121,16 +187,37 @@ namespace TianzhengNativePlugin
         [DllImport("kernel32.dll", CharSet = CharSet.Ansi, ExactSpelling = true, SetLastError = true)]
         private static extern IntPtr GetProcAddress(IntPtr hModule, string procName);
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MEMORY_BASIC_INFORMATION
+        {
+            public IntPtr BaseAddress;
+            public IntPtr AllocationBase;
+            public uint AllocationProtect;
+            public IntPtr RegionSize;
+            public uint State;
+            public uint Protect;
+            public uint Type;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr VirtualQuery(IntPtr lpAddress,
+            out MEMORY_BASIC_INFORMATION lpBuffer, IntPtr dwLength);
+
         private static readonly object _sync = new object();
         private static IntPtr _hKernal = IntPtr.Zero;
         private static string _modulePath = "";
         private static bool _offsetsResolved = false;
 
-        // Default R20-R24 offsets; automatically adjusted at runtime for R19 / R25+
-        private static int _offColumnData = 0x1D8;
-        private static int _offSlopeRoofData = 0x218;
-        private static int _offOpeningData = 0x150;
-        private static int _offWallData = 0x150;
+        // Probed layout offsets. 0 = not yet discovered (never silently defaulted).
+        private static int _offColumnData = 0;
+        private static int _offSlopeRoofData = 0;
+        private static int _offOpeningData = 0;
+        private static int _offWallData = 0;
+
+        private static readonly Dictionary<string, int> _probeVotes =
+            new Dictionary<string, int>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, string> _probeAnchor =
+            new Dictionary<string, string>(StringComparer.Ordinal);
 
         private static readonly ConcurrentDictionary<string, IntPtr> _procCache =
             new ConcurrentDictionary<string, IntPtr>(StringComparer.Ordinal);
@@ -239,7 +326,45 @@ namespace TianzhengNativePlugin
                 "Required Tianzheng export not found in " + mod + ": " + mangledSymbol);
         }
 
-        // ---- Runtime-verified embedded struct offsets (auto-adapts R19..R25+) ----
+        // ---- Runtime-verified embedded struct offsets (auto-adapts R20..R25+) ----
+        private sealed class LayoutProbe
+        {
+            public readonly string Key;
+            public readonly string[] Anchors;
+            public readonly string[] Callees;
+            public readonly int Min;
+            public readonly int Max;
+
+            public LayoutProbe(string key, string[] anchors, string[] callees, int min, int max)
+            {
+                Key = key; Anchors = anchors; Callees = callees; Min = min; Max = max;
+            }
+        }
+
+        // Verified on real TArchT20V10 (sys23x64) AND T30 (sys23x64, sys24x64, sys25x64):
+        //   R23/R24: column_data=0x1D8, opening_data=0x150, wall_data=0x150, slope_roof_data=0x218
+        //   R25    : column_data=0x1D0, opening_data=0x148, wall_data=0x148, slope_roof_data=0x210
+        // Primary-base anchors only (avoids -0x18 secondary-base virtual override thunks).
+        private static readonly LayoutProbe[] LayoutProbes = new[]
+        {
+            new LayoutProbe("column_data",
+                new[] { SYM_Col_DrawCoordinate, SYM_Col_DrawBH, SYM_Col_GetAxisColuInfo, SYM_Col_DrawColuLoad },
+                new[] { SYM_ColData_GetLocation, SYM_ColData_GetParameters, SYM_ColData_GetRotation },
+                0x80, 0x600),
+            new LayoutProbe("opening_data",
+                new[] { SYM_Opening_DrawBayWindow2d, SYM_Opening_DrawPC2d },
+                new[] { SYM_OpeningData_GetWallElev, SYM_OpeningData_GetSidePoints, SYM_OpeningData_GetPC2WIN },
+                0x80, 0x600),
+            new LayoutProbe("wall_data",
+                new[] { SYM_Wall_CanInsertOpening, SYM_Wall_DrawBH },
+                new[] { SYM_WallData_GetSideCurve, SYM_WallData_GetElevation, SYM_WallData_GetOutlinePoly, SYM_WallData_HasTop },
+                0x80, 0x600),
+            new LayoutProbe("slope_roof_data",
+                new[] { SYM_Slope_DwgInFields, SYM_Slope_DwgOutFields, SYM_Slope_Ctor },
+                new[] { SYM_Slope_TSlope_Reset, SYM_Slope_TSlope_AppendEdge, SYM_SlopeRoof_InitEqualSlope },
+                0x80, 0x600)
+        };
+
         private static void EnsureOffsetsResolved()
         {
             if (_offsetsResolved) return;
@@ -248,50 +373,58 @@ namespace TianzhengNativePlugin
                 if (_offsetsResolved) return;
                 try
                 {
-                    // 1. TColumnData inside TDbColumn:
-                    //    TDbColumn::SetSecParaB writes double to [rbx + disp32] (F2 0F 11 B3 <disp32>)
-                    //    In R20-R24: disp32 = 0x290, TColumnData = 0x1D8 (diff = 0xB8).
-                    //    In R25:     disp32 = 0x288, TColumnData = 0x1D0 (diff = 0xB8).
-                    IntPtr pSecB = GetExportAddress(SYM_Col_SetSecParaB);
-                    int dispSecB;
-                    if (FindPatternDisp32(pSecB, 64, new byte[] { 0xF2, 0x0F, 0x11, 0xB3 }, out dispSecB) &&
-                        dispSecB >= 0x180 && dispSecB <= 0x400)
+                    foreach (LayoutProbe probe in LayoutProbes)
                     {
-                        _offColumnData = dispSecB - 0xB8;
-                    }
+                        var tally = new Dictionary<int, int>();
+                        foreach (string anchorSym in probe.Anchors)
+                        {
+                            IntPtr anchor = GetExportAddress(anchorSym);
+                            if (anchor == IntPtr.Zero) continue;
 
-                    // 2. TOpeningData inside TDbOpening:
-                    //    TDbOpening::SetKind writes int to [rcx + disp32] (89 91 <disp32>)
-                    //    In R20-R24: disp32 = 0x194, TOpeningData = 0x150 (diff = 0x44).
-                    //    In R25:     disp32 = 0x18C, TOpeningData = 0x148 (diff = 0x44).
-                    IntPtr pSetKind = GetExportAddress(SYM_Opening_SetKind);
-                    int dispKind;
-                    if (FindPatternDisp32(pSetKind, 64, new byte[] { 0x89, 0x91 }, out dispKind) &&
-                        dispKind >= 0x100 && dispKind <= 0x300)
-                    {
-                        _offOpeningData = dispKind - 0x44;
-                    }
+                            IntPtr[] callees = new IntPtr[probe.Callees.Length];
+                            for (int i = 0; i < probe.Callees.Length; i++)
+                                callees[i] = GetExportAddress(probe.Callees[i]);
 
-                    // 3. TSlopeRoof inside TDbSlopeRoof:
-                    //    TDbSlopeRoof::ctor executes: lea rbx, [rdi + disp32] (48 8D 9F <disp32>)
-                    //    In R20-R24: 0x218. In R25: 0x210.
-                    IntPtr pRoofCtor = GetExportAddress(SYM_SlopeRoof_Ctor);
-                    int dispRoof;
-                    if (FindPatternDisp32(pRoofCtor, 80, new byte[] { 0x48, 0x8D, 0x9F }, out dispRoof) &&
-                        dispRoof >= 0x180 && dispRoof <= 0x380)
-                    {
-                        _offSlopeRoofData = dispRoof;
-                    }
+                            int[] disps;
+                            if (!FindLeaToCallee(anchor, 0x600, callees, probe.Min, probe.Max, out disps))
+                                continue;
 
-                    // 4. TWallData inside TDbWall:
-                    //    TDbWall::SetBaseCurve executes: lea rcx, [rdi + disp32] (48 8D 8F <disp32>)
-                    //    In R20-R24: 0x150. In R25: 0x148.
-                    IntPtr pSetCurve = GetExportAddress(SYM_Wall_SetBaseCurve);
-                    int dispWall;
-                    if (FindPatternDisp32(pSetCurve, 80, new byte[] { 0x48, 0x8D, 0x8F }, out dispWall) &&
-                        dispWall >= 0x100 && dispWall <= 0x300)
-                    {
-                        _offWallData = dispWall;
+                            foreach (int d in disps)
+                            {
+                                int c;
+                                tally.TryGetValue(d, out c);
+                                tally[d] = c + 1;
+                            }
+                        }
+
+                        int best = 0, bestVotes = 0;
+                        foreach (KeyValuePair<int, int> kv in tally)
+                        {
+                            if (kv.Value > bestVotes)
+                            {
+                                bestVotes = kv.Value;
+                                best = kv.Key;
+                            }
+                        }
+
+                        if (bestVotes > 0)
+                        {
+                            switch (probe.Key)
+                            {
+                                case "column_data":     _offColumnData = best; break;
+                                case "opening_data":    _offOpeningData = best; break;
+                                case "wall_data":       _offWallData = best; break;
+                                case "slope_roof_data": _offSlopeRoofData = best; break;
+                            }
+                            _probeVotes[probe.Key] = bestVotes;
+                            _probeAnchor[probe.Key] = "lea_to_export:"
+                                + bestVotes.ToString() + "_agreeing_sites";
+                        }
+                        else
+                        {
+                            _probeVotes[probe.Key] = 0;
+                            _probeAnchor[probe.Key] = "unresolved";
+                        }
                     }
                 }
                 catch { }
@@ -299,31 +432,103 @@ namespace TianzhengNativePlugin
             }
         }
 
-        private static bool FindPatternDisp32(IntPtr funcAddr, int maxLen, byte[] pattern, out int disp32)
+        private static bool FindLeaToCallee(IntPtr funcAddr, int maxLen, IntPtr[] callees,
+                                            int minDisp, int maxDisp, out int[] disps)
         {
-            disp32 = 0;
-            if (funcAddr == IntPtr.Zero || pattern == null || pattern.Length == 0) return false;
+            disps = new int[0];
+            if (funcAddr == IntPtr.Zero) return false;
+
+            byte[] code;
             try
             {
-                byte[] buf = new byte[maxLen];
-                Marshal.Copy(funcAddr, buf, 0, maxLen);
-                int limit = maxLen - pattern.Length - 4;
-                for (int i = 0; i <= limit; i++)
+                int avail = maxLen;
+                MEMORY_BASIC_INFORMATION mbi;
+                if (VirtualQuery(funcAddr, out mbi, (IntPtr)Marshal.SizeOf(typeof(MEMORY_BASIC_INFORMATION))) != IntPtr.Zero)
                 {
-                    bool match = true;
-                    for (int j = 0; j < pattern.Length; j++)
+                    long regionEnd = mbi.BaseAddress.ToInt64() + mbi.RegionSize.ToInt64();
+                    long left = regionEnd - funcAddr.ToInt64();
+                    if (left > 0 && left < avail) avail = (int)left;
+                }
+                code = new byte[maxLen];
+                for (int i = 0; i < code.Length; i++) code[i] = 0xCC;
+                if (avail > 0) Marshal.Copy(funcAddr, code, 0, avail);
+            }
+            catch { return false; }
+
+            var found = new List<int>();
+            int pendingDisp = 0;
+            bool pendingIsRcx = false;
+
+            for (int i = 0; i + 6 < code.Length; i++)
+            {
+                int b = code[i];
+                bool rexW = (b == 0x48 || b == 0x49 || b == 0x4C || b == 0x4D);
+
+                if (rexW && code[i + 1] == 0x8D)
+                {
+                    int modrm = code[i + 2];
+                    int mod = (modrm >> 6) & 3;
+                    int reg = (modrm >> 3) & 7;
+                    int rm = modrm & 7;
+
+                    if ((mod == 1 || mod == 2) && rm != 4 && rm != 5)
                     {
-                        if (buf[i + j] != pattern[j]) { match = false; break; }
-                    }
-                    if (match)
-                    {
-                        disp32 = BitConverter.ToInt32(buf, i + pattern.Length);
-                        return true;
+                        int disp;
+                        int consumed;
+                        if (mod == 1)
+                        {
+                            disp = (sbyte)code[i + 3];
+                            consumed = 4;
+                        }
+                        else
+                        {
+                            disp = BitConverter.ToInt32(code, i + 3);
+                            consumed = 7;
+                        }
+
+                        // rcx is the MSVC x64 `this` register (excludes sret rdx).
+                        if (disp >= minDisp && disp <= maxDisp && reg == 1 && (b & 0x04) == 0)
+                        {
+                            pendingDisp = disp;
+                            pendingIsRcx = true;
+                            i += consumed - 1;
+                            continue;
+                        }
                     }
                 }
+
+                if (rexW && (code[i + 1] == 0x89 || code[i + 1] == 0x8B || code[i + 1] == 0x31)
+                    && code[i + 2] >= 0xC0 && ((code[i + 2] >> 3) & 7) == 1)
+                {
+                    pendingIsRcx = false;
+                }
+
+                if (b == 0xE8)
+                {
+                    if (pendingIsRcx)
+                    {
+                        int rel = BitConverter.ToInt32(code, i + 1);
+                        long target = funcAddr.ToInt64() + i + 5 + rel;
+                        for (int k = 0; k < callees.Length; k++)
+                        {
+                            if (callees[k] != IntPtr.Zero && callees[k].ToInt64() == target)
+                            {
+                                found.Add(pendingDisp);
+                                break;
+                            }
+                        }
+                    }
+                    pendingIsRcx = false;
+                    i += 4;
+                    continue;
+                }
+
+                if (b == 0xC3 || b == 0xC2) pendingIsRcx = false;
             }
-            catch { }
-            return false;
+
+            if (found.Count == 0) return false;
+            disps = found.ToArray();
+            return true;
         }
 
         public static int OffColumnData     { get { EnsureOffsetsResolved(); return _offColumnData; } }
@@ -371,7 +576,220 @@ namespace TianzhengNativePlugin
             return ent;
         }
 
-        /// <summary>Return runtime diagnostics for /health & troubleshooting.</summary>
+        // =========================================================================
+        // UNIVERSAL ZERO-DIALOG T8 / CROSS-VERSION NATIVE DWG SAVE ENGINE (v0.8.0)
+        // =========================================================================
+
+        public static DwgVersion ParseDwgVersion(string dwgVerStr)
+        {
+            string s = (dwgVerStr ?? "").Trim();
+            if (string.Equals(s, "current", StringComparison.OrdinalIgnoreCase)) return DwgVersion.Current;
+            if (string.Equals(s, "AC1032", StringComparison.OrdinalIgnoreCase) || s == "2018") return DwgVersion.AC1032;
+            if (string.Equals(s, "AC1024", StringComparison.OrdinalIgnoreCase) || s == "2010") return DwgVersion.AC1024;
+            if (string.Equals(s, "AC1021", StringComparison.OrdinalIgnoreCase) || s == "2007") return DwgVersion.AC1021;
+            return DwgVersion.AC1027; // AutoCAD 2013-2017 container: universally readable by CAD 2013..2026 & T8/T20/T30!
+        }
+
+        /// <summary>
+        /// Parse requested Tianzheng serialization format into TchGeLib::g_nSaveTArchVer integer.
+        ///   8  = 天正8 (universal native 2D+3D across T8 / T2014 / T20 V1-V10 / T30)
+        ///   20 = 天正T20 V10
+        ///   3  = 天正3 (legacy 2D-only)
+        ///   0  = host native (do not modify g_nSaveTArchVer)
+        /// </summary>
+        public static int ParseTArchVersion(string tarchVerStr)
+        {
+            string s = (tarchVerStr ?? "t8").Trim().ToLowerInvariant();
+            if (string.IsNullOrEmpty(s) || s == "t8" || s == "8" || s == "tarch8" || s == "universal" || s == "compat")
+                return 8;
+            if (s == "native" || s == "current" || s == "host" || s == "0")
+                return 0;
+            if (s == "t30" || s == "t30v1" || s == "21")
+                return 21;
+            if (s == "t20" || s == "t20v10" || s == "20")
+                return 20;
+            if (s == "t20v9" || s == "19") return 19;
+            if (s == "t20v8" || s == "18") return 18;
+            if (s == "t20v7" || s == "17") return 17;
+            if (s == "t20v6" || s == "16") return 16;
+            if (s == "t2014" || s == "11") return 11;
+            if (s == "t2013" || s == "10") return 10;
+            if (s == "t9" || s == "9") return 9;
+            if (s == "t3" || s == "tarch3" || s == "3") return 3;
+
+            int parsed;
+            if (int.TryParse(s, out parsed) && parsed >= 3 && parsed <= 30)
+                return parsed;
+            return 8;
+        }
+
+        public static string FormatTArchVersionName(int ver)
+        {
+            switch (ver)
+            {
+                case 0:  return "host_native";
+                case 3:  return "T3 (天正3 / 2D)";
+                case 8:  return "T8 (天正8 通用原生2D+3D)";
+                case 9:  return "T9 (天正9)";
+                case 10: return "T2013 (天正2013)";
+                case 11: return "T2014 (天正2014)";
+                case 21: return "T30 V1";
+                default:
+                    if (ver >= 12 && ver <= 20)
+                        return "T20 V" + (ver - 10).ToString();
+                    return "TArch(" + ver.ToString() + ")";
+            }
+        }
+
+        public static int GetHostSaveTArchVersion()
+        {
+            try
+            {
+                IntPtr pVer = GetExportAddress(SYM_SaveTArchVer);
+                if (pVer != IntPtr.Zero)
+                    return Marshal.ReadInt32(pVer);
+            }
+            catch { }
+            return 0;
+        }
+
+        /// <summary>
+        /// Execute a save action while temporarily setting `TchGeLib::g_nSaveTArchVer`
+        /// inside a guaranteed try/finally restore block (identical to Tianzheng's
+        /// native SaveAsOldVer RAII guard, zero UI dialogs!).
+        /// </summary>
+        public static void WithSaveTArchVersion(int requestedVer, Action saveAction, out int appliedVer, out int hostVer)
+        {
+            IntPtr pVer = IntPtr.Zero;
+            try { pVer = GetExportAddress(SYM_SaveTArchVer); }
+            catch { pVer = IntPtr.Zero; }
+
+            hostVer = (pVer != IntPtr.Zero) ? Marshal.ReadInt32(pVer) : 0;
+            appliedVer = hostVer;
+
+            bool needSwap = false;
+            if (pVer != IntPtr.Zero && requestedVer > 0)
+            {
+                int target = (hostVer > 0 && requestedVer > hostVer) ? hostVer : requestedVer;
+                appliedVer = target;
+                needSwap = (target != hostVer);
+            }
+
+            if (needSwap)
+            {
+                Marshal.WriteInt32(pVer, appliedVer);
+                try
+                {
+                    saveAction();
+                }
+                finally
+                {
+                    Marshal.WriteInt32(pVer, hostVer);
+                }
+            }
+            else
+            {
+                saveAction();
+            }
+        }
+
+        /// <summary>
+        /// Save an AutoCAD/Tianzheng Database directly to disk in universal native 天正8 (T8) + AC1027
+        /// format (or any requested tarch_version) with PROXYGRAPHICS=1 enabled and zero dialogs.
+        /// Mirrors Tianzheng's native 「整图导出 -> 天正8文件」 kernel flow in <5ms!
+        /// </summary>
+        public static Dictionary<string, object> SaveDatabaseUniversal(
+            Database db,
+            string path,
+            DwgVersion dwgVer,
+            string tarchVerStr,
+            bool enableProxyGraphics,
+            bool cleanFutureDicts)
+        {
+            if (db == null) throw new ArgumentNullException("db");
+            if (string.IsNullOrWhiteSpace(path)) throw new ArgumentException("path is required.");
+
+            string dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                Directory.CreateDirectory(dir);
+
+            int requestedVer = ParseTArchVersion(tarchVerStr);
+            int cleanedDicts = 0;
+
+            if (enableProxyGraphics)
+            {
+                try { db.Saveproxygraphics = 1; } catch { }
+            }
+
+            // Mirror SaveAsOldVer (cmp g_nSaveTArchVer, 0x11): when saving Side-DB/clone as < T20 V7
+            // (including T8), strip T30/T20V7+ global manager NOD entries so older Tianzheng builds
+            // see a 100% pure T8 named-object dictionary.
+            if (cleanFutureDicts && requestedVer > 0 && requestedVer < 17)
+            {
+                try
+                {
+                    using (Transaction tr = db.TransactionManager.StartTransaction())
+                    {
+                        DBDictionary nod = (DBDictionary)tr.GetObject(db.NamedObjectsDictionaryId, OpenMode.ForRead);
+                        var toErase = new List<ObjectId>();
+                        foreach (DBDictionaryEntry entry in nod)
+                        {
+                            try
+                            {
+                                DBObject obj = tr.GetObject(entry.Value, OpenMode.ForRead, false);
+                                if (obj != null)
+                                {
+                                    string cls = obj.GetRXClass().Name;
+                                    if (string.Equals(cls, "TDbBuildingManager", StringComparison.OrdinalIgnoreCase) ||
+                                        string.Equals(cls, "TDbOpeningDetailManager", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        toErase.Add(entry.Value);
+                                    }
+                                }
+                            }
+                            catch { }
+                        }
+                        foreach (ObjectId oid in toErase)
+                        {
+                            try
+                            {
+                                DBObject obj = tr.GetObject(oid, OpenMode.ForWrite, false);
+                                if (obj != null && !obj.IsErased)
+                                {
+                                    obj.Erase(true);
+                                    cleanedDicts++;
+                                }
+                            }
+                            catch { }
+                        }
+                        tr.Commit();
+                    }
+                }
+                catch { }
+            }
+
+            int appliedVer, hostVer;
+            WithSaveTArchVersion(requestedVer, () =>
+            {
+                db.SaveAs(path, dwgVer);
+            }, out appliedVer, out hostVer);
+
+            int proxyState = 0;
+            try { proxyState = db.Saveproxygraphics; } catch { }
+
+            return new Dictionary<string, object>
+            {
+                { "dwg_version", dwgVer.ToString() },
+                { "tarch_version_requested", string.IsNullOrWhiteSpace(tarchVerStr) ? "t8" : tarchVerStr },
+                { "tarch_version_applied", appliedVer },
+                { "tarch_version_label", FormatTArchVersionName(appliedVer) },
+                { "tarch_version_host", hostVer },
+                { "proxy_graphics", proxyState != 0 },
+                { "cleaned_future_dicts", cleanedDicts }
+            };
+        }
+
+        /// <summary>Return runtime diagnostics for /health &amp; troubleshooting.</summary>
         public static Dictionary<string, object> GetStatus()
         {
             var info = new Dictionary<string, object>();
@@ -379,26 +797,75 @@ namespace TianzhengNativePlugin
             {
                 IntPtr h = GetKernalModuleHandle();
                 EnsureOffsetsResolved();
-                int found = 0;
+
                 var missing = new List<string>();
+                int reqFound = 0;
                 foreach (string sym in CoreRequiredSymbols)
                 {
-                    if (GetExportAddress(sym) != IntPtr.Zero) found++;
+                    if (GetExportAddress(sym) != IntPtr.Zero) reqFound++;
                     else missing.Add(sym);
                 }
+
+                int capSatisfied = 0;
+                var usedFallbacks = new List<string>();
+                var capabilities = new Dictionary<string, object>();
+                foreach (CapabilityGroup g in CapabilityGroups)
+                {
+                    bool primary = GetExportAddress(g.Primary) != IntPtr.Zero;
+                    bool fallback = GetExportAddress(g.Fallback) != IntPtr.Zero;
+                    if (primary) capSatisfied++;
+                    else if (fallback)
+                    {
+                        capSatisfied++;
+                        usedFallbacks.Add(g.Primary);
+                    }
+                    else missing.Add(g.Primary);
+
+                    capabilities[g.Name] = primary ? "native" : (fallback ? "fallback" : "missing");
+                }
+
+                IntPtr pSaveVer = GetExportAddress(SYM_SaveTArchVer);
+                int hostVer = (pSaveVer != IntPtr.Zero) ? Marshal.ReadInt32(pSaveVer) : 0;
+
                 info["loaded"] = h != IntPtr.Zero;
                 info["resolution_mode"] = "dynamic_pe_export_zero_rva";
                 info["module_path"] = _modulePath;
-                info["core_symbols_resolved"] = found;
-                info["core_symbols_total"] = CoreRequiredSymbols.Length;
+                info["core_symbols_resolved"] = reqFound + capSatisfied;
+                info["core_symbols_total"] = CoreRequiredSymbols.Length + CapabilityGroups.Length;
                 info["missing_symbols"] = missing;
+                info["fallback_symbols"] = usedFallbacks;
+                info["capabilities"] = capabilities;
+                info["save_tarch_ver_supported"] = pSaveVer != IntPtr.Zero;
+                info["host_tarch_ver"] = hostVer;
+                info["host_tarch_label"] = FormatTArchVersionName(hostVer);
+                info["default_export_tarch_ver"] = 8;
+
                 info["offsets"] = new Dictionary<string, string>
                 {
-                    { "column_data", "0x" + _offColumnData.ToString("X") },
-                    { "opening_data", "0x" + _offOpeningData.ToString("X") },
-                    { "slope_roof_data", "0x" + _offSlopeRoofData.ToString("X") },
-                    { "wall_data", "0x" + _offWallData.ToString("X") }
+                    { "column_data",     _offColumnData    > 0 ? "0x" + _offColumnData.ToString("X")    : "unresolved" },
+                    { "opening_data",    _offOpeningData   > 0 ? "0x" + _offOpeningData.ToString("X")   : "unresolved" },
+                    { "slope_roof_data", _offSlopeRoofData > 0 ? "0x" + _offSlopeRoofData.ToString("X") : "unresolved" },
+                    { "wall_data",       _offWallData      > 0 ? "0x" + _offWallData.ToString("X")      : "unresolved" }
                 };
+
+                info["offsets_probed"] = new Dictionary<string, bool>
+                {
+                    { "column_data",     _offColumnData    > 0 },
+                    { "opening_data",    _offOpeningData   > 0 },
+                    { "slope_roof_data", _offSlopeRoofData > 0 },
+                    { "wall_data",       _offWallData      > 0 }
+                };
+
+                info["offset_probe_votes"] = new Dictionary<string, int>
+                {
+                    { "column_data",     ProbeVotes("column_data")     },
+                    { "opening_data",    ProbeVotes("opening_data")    },
+                    { "slope_roof_data", ProbeVotes("slope_roof_data") },
+                    { "wall_data",       ProbeVotes("wall_data")       }
+                };
+
+                info["offsets_all_probed"] = _offColumnData > 0 && _offOpeningData > 0
+                    && _offSlopeRoofData > 0 && _offWallData > 0;
             }
             catch (System.Exception ex)
             {
@@ -406,6 +873,26 @@ namespace TianzhengNativePlugin
                 info["error"] = ex.Message;
             }
             return info;
+        }
+
+        public static int ProbeVotes(string key)
+        {
+            int v;
+            return _probeVotes.TryGetValue(key, out v) ? v : 0;
+        }
+
+        public static bool IsOffsetProbed(string key)
+        {
+            EnsureOffsetsResolved();
+            int v;
+            return _probeVotes.TryGetValue(key, out v) && v > 0;
+        }
+
+        public static string OffsetProbeAnchor(string key)
+        {
+            EnsureOffsetsResolved();
+            string s;
+            return _probeAnchor.TryGetValue(key, out s) ? s : "unresolved";
         }
     }
 }

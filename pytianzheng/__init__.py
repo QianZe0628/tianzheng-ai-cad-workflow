@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-pytianzheng (v0.7.1) - T20-First Python client for TianzhengNativePlugin
-(Primary baseline: Tianzheng T20 V6-V10 + AutoCAD 2019-2024 [R23/R24]; upward compatible with T30).
+pytianzheng (v0.8.0) - T20 & T30 Unified Python client for TianzhengNativePlugin
+(Supports Tianzheng T20 V6-V10 & T30 across AutoCAD 2019-2025 [R23/R24/R25];
+ defaults to zero-dialog universal 天正8 [T8] + AC1027 saving with PROXYGRAPHICS=1!).
 
 Supports:
   1. Foreground mode: tz.connect() or tz.connect_t20() -> live Tianzheng T20/T30 GUI (port 18924)
@@ -23,7 +24,7 @@ import json
 import urllib.request
 from typing import Any, Sequence
 
-__version__ = "0.7.1"
+__version__ = "0.8.0"
 
 DEFAULT_URL = "http://127.0.0.1:18924"
 DEFAULT_BG_URL = "http://127.0.0.1:18925"
@@ -95,9 +96,24 @@ class TianzhengClient:
         self.call("open_drawing", {"path": path})
         return self
 
-    def save(self, path: str, dwg_version: str = "AC1027") -> dict[str, Any]:
-        """Save active drawing to disk (defaults to AC1027 / AutoCAD 2013 for T20 & T30 compatibility)."""
-        return self.call("save_drawing", {"path": path, "dwg_version": dwg_version})
+    def save(
+        self,
+        path: str,
+        dwg_version: str = "AC1027",
+        tarch_version: str = "t8",
+        proxy_graphics: bool = True,
+    ) -> dict[str, Any]:
+        """Save active drawing to disk (defaults to universal 天正8 [tarch_version='t8'] + AC1027 + PROXYGRAPHICS=1
+        so the DWG opens 100% natively with identical 2D+3D across T8/T20/T30 and pure AutoCAD! Pass tarch_version='native' for host version)."""
+        return self.call(
+            "save_drawing",
+            {
+                "path": path,
+                "dwg_version": dwg_version,
+                "tarch_version": tarch_version,
+                "proxy_graphics": bool(proxy_graphics),
+            },
+        )
 
     def inspect(self, filter_class: str = "", include_props: bool = True, limit: int = 100) -> dict[str, Any]:
         return self.call("inspect_drawing", {"filter_class": filter_class, "include_props": include_props, "limit": limit})
@@ -370,11 +386,21 @@ class TianzhengClient:
         path: str,
         close_after: bool = False,
         dwg_version: str = "AC1027",
+        tarch_version: str = "t8",
+        proxy_graphics: bool = True,
     ) -> dict[str, Any]:
-        """Save an off-screen Side Database to disk (defaults to AC1027 for universal T20 & T30 compatibility)."""
+        """Save an off-screen Side Database to disk (defaults to universal 天正8 [tarch_version='t8'] + AC1027 + PROXYGRAPHICS=1
+        so the DWG opens 100% natively with identical 2D+3D across T8/T20/T30 and pure AutoCAD! Pass tarch_version='native' for host version)."""
         return self.call(
             "bg_save_drawing",
-            {"session_id": session_id, "path": path, "close_after": close_after, "dwg_version": dwg_version},
+            {
+                "session_id": session_id,
+                "path": path,
+                "close_after": close_after,
+                "dwg_version": dwg_version,
+                "tarch_version": tarch_version,
+                "proxy_graphics": bool(proxy_graphics),
+            },
         )
 
     def bg_close(self, session_id: str) -> dict[str, Any]:
@@ -432,8 +458,36 @@ class TianzhengClient:
         return res
 
 
-def connect(base_url: str = DEFAULT_URL, background: bool = False, timeout: float = 60.0) -> TianzhengClient:
-    return TianzhengClient(base_url=base_url, timeout=timeout, background=background)
+def discover_url(port_start: int = 18924, port_end: int = 18934, timeout: float = 3.5) -> str:
+    """Concurrently scan local ports 18924..18934 and return the first live TianzhengNativePlugin base URL."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def _probe(port: int) -> tuple[int, str | None]:
+        url = f"http://127.0.0.1:{port}"
+        try:
+            with opener.open(f"{url}/health", timeout=timeout) as r:
+                data = json.loads(r.read().decode("utf-8"))
+                if data.get("ok") and data.get("server") == "tianzheng-native-mcp":
+                    return port, url
+        except Exception:
+            pass
+        return port, None
+
+    ports = list(range(port_start, port_end + 1))
+    with ThreadPoolExecutor(max_workers=len(ports)) as pool:
+        results = sorted(pool.map(_probe, ports), key=lambda x: x[0])
+    for _, url in results:
+        if url:
+            return url
+    return DEFAULT_URL
+
+
+def connect(base_url: str = "", background: bool = False, timeout: float = 60.0) -> TianzhengClient:
+    """Connect to TianzhengNativePlugin (auto-discovers active port 18924..18934 when base_url is omitted)."""
+    url = base_url.strip() if base_url else discover_url()
+    return TianzhengClient(base_url=url, timeout=timeout, background=background)
 
 
 def connect_t20(

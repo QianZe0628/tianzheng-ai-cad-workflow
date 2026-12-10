@@ -131,7 +131,7 @@ namespace TianzhengNativePlugin
         {
             if (_server != null && _server.IsRunning)
             {
-                WriteLine("RUNNING -> " + _server.Url + " (v0.6.0, Edition=" + BackgroundWorker.DetectTianzhengEdition() + ", Mode=" + (BackgroundWorker.IsThisProcessBackground ? "background" : "foreground") + ", DefaultTarget=" + (DefaultBackgroundMode ? "background" : "foreground") + ")");
+                WriteLine("RUNNING -> " + _server.Url + " (v" + HttpMcpServer.SERVER_VERSION + ", Edition=" + BackgroundWorker.DetectTianzhengEdition() + ", Mode=" + (BackgroundWorker.IsThisProcessBackground ? "background" : "foreground") + ", DefaultTarget=" + (DefaultBackgroundMode ? "background" : "foreground") + ")");
                 WriteLine("Side-DB Offscreen Sessions: " + SideDbEngine.ActiveCount);
                 WriteLine("Hidden Background Worker (port " + BackgroundWorker.WorkerPort + "): " + (BackgroundWorker.IsWorkerAlive() ? "ALIVE" : "STOPPED"));
             }

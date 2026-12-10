@@ -3,11 +3,11 @@ name: tianzheng-cad-workflow
 description: Use when generating, editing, troubleshooting, or plotting Tianzheng T20/T30 or AutoCAD architectural CAD drawings (2D floor plans, elevations, sections, 3D BIM models, or GB/T 50001 A3 monochrome vector PDFs), or when resolving unclosed wall corners, staircase floor mismatches, T20/T30 version incompatibilities, font tofu glyphs, or GUI-blocking CAD automation.
 ---
 
-# Tianzheng T20-First Architectural CAD Workflow (v0.7.1)
+# Tianzheng Universal Native Architectural CAD Workflow (v0.8.0)
 
 ## Overview
 
-Author architectural CAD drawings with **Tianzheng T20 (`T20 V6–V10` + AutoCAD 2019–2024, `R23`/`R24`, `AC1027`)** as the primary baseline so every native object (`TDbWall`, `TDbOpening`, `TDbColumn`, `TDbStair`) opens 100% natively in **both Tianzheng T20 AND Tianzheng T30** (strict upward compatibility, zero T30-to-T20 proxy degradation).
+Author architectural CAD drawings with **Tianzheng T20 (`T20 V6–V10`) OR T30 + AutoCAD 2019–2025 (`R23`/`R24`/`R25`)** using ONE zero-RVA native plugin that **automatically saves universal `天正8 (T8) + AC1027 + PROXYGRAPHICS=1` DWGs** (via `TchGeLib::g_nSaveTArchVer = 8` in `<5ms`, zero dialogs). Every native object (`TDbWall`, `TDbOpening` with 2D+3D styles, `TDbColumn`, `TDbSlab`, `TDbSlopeRoof`, `TDbStair`) opens **100% natively with identical 2D+3D across Tianzheng T8 / T2014 / T20 V1–V10 / T30 AND pure AutoCAD** — zero manual「整图导出」or「旧图转换」needed!
 
 Drive all floor plans, 3D solids, elevations, and sections from **one validated `BuildingIR`** (`engine/building_ir.py`) compiled either into live native Tianzheng T20 (`T20NativeCompiler` + `TZAIGENPROTO` prototype cloning) or into headless universal `AC1027` 2D+3D DWGs (`UniversalFallbackCompiler` + `accoreconsole.exe`), followed by room-level visual QA and GB/T 50001 A3 monochrome vector PDF plotting.
 
@@ -73,19 +73,19 @@ Full-sheet monochrome thumbnails hide flat 2D-only doors, missing 3D descending 
 | Build specifically for AutoCAD 2020 (`R23`, T20 primary) | `powershell -File plugin/build.ps1 -Target R23 -AcadDir "C:\Program Files\Autodesk\AutoCAD 2020"` |
 | Extract native T20 prototype templates (once) | Type `TZAIGENPROTO` in T20 or call `client.extract_prototypes()` |
 | Check detected Tianzheng edition (`T20`/`T30`) & health | `TZAISTATUS` or `curl http://127.0.0.1:18924/health` |
-| Off-screen zero-UI native T20 cloning | `client.bg_new()` -> `bg_walls()` + `bg_objects("stair"/"column"/"opening", ...)` -> `bg_save(..., dwg_version="AC1027")` |
-| Direct native walls (no `unit_wall.dwg`) | `client.bg_walls(sid, segs)` with no `template_wall_dwg` (v0.7.0 `RXClass.Create` + `SetBaseCurve`) |
-| Make walls really cut door/window holes | `client.bind_openings(session_id=sid)` (diagonal walls + multi-story Z filter, idempotent) |
+| Off-screen zero-UI universal T8 native save | `client.bg_save(sid, path, dwg_version="AC1027", tarch_version="t8")` (default `t8` = 天正8 native 2D+3D for T8/T20/T30 + `PROXYGRAPHICS=1`; pass `tarch_version="native"` for host version) |
+| Direct native walls (no `unit_wall.dwg`) | `client.bg_walls(sid, segs)` with no `template_wall_dwg` (`RXClass.Create` + `SetBaseCurve`) |
+| Make walls really cut door/window holes | `client.bind_openings(session_id=sid)` (auto-selects T30 `AddLinkOpeningId` or T20 `InsertIntoWall`, diagonal walls + multi-story Z filter) |
 | Native slab with stairwell holes / slope roof | `client.bg_slab(sid, pts, holes=[...])` / `client.bg_roof(sid, pts, slope_angle=30)` |
-| Persistent native column resize | `client.set_column_section(session_id=sid, width=400, depth=400)` or `diameter=500` |
-| Check native resolver health (symbols + offsets) | `client.native_status()` -> `core_symbols_resolved` must equal `core_symbols_total` |
+| Persistent native column resize | `client.set_column_section(session_id=sid, width=400, depth=400)` or `diameter=500` (works on BOTH T20 V10 & T30) |
+| Check native resolver health (symbols + votes + T8 save) | `client.native_status()` -> `core_symbols_resolved == core_symbols_total`, `offsets_all_probed == True`, `save_tarch_ver_supported == True` |
 | One-click GB/T A3 monochrome vector PDF | Type `TZAIPLOT` in CAD or call `client.plot_booklet(...)` |
 
 ## Common Mistakes & Verified Fixes
 
 | Symptom | Root Cause | Fix |
 |---|---|---|
-| T30 native DWG degrades to 2D proxies in T20 | T30 writes `T30V1` schema unreadable by T20 (`T20V2..V9`) | Author on **T20 baseline** (opens natively in both T20 & T30!), save `AC1027`, OR use `UniversalFallbackCompiler` |
+| T30 native DWG degrades to 2D proxies in T20 | T30 default save writes `T30V1` (`21`) schema unreadable by T20 (`<=20`) | **v0.8.0 auto-saves `tarch_version="t8"` (`8`) + `AC1027` + `PROXYGRAPHICS=1`** via `TchGeLib::g_nSaveTArchVer` — opens 100% natively with full 2D+3D in T8/T20/T30 without manual「整图导出」! |
 | Walls unclosed / V-notches / dangling interior stubs | Disconnected wall segments without topology check | Define closed `WallLoop` + run `ir.validate()` before drawing; solve with `WallNetwork` in fallback mode |
 | 2F/3F staircase flight reversed or upper slab covers stairwell | Floor plans & 3D slabs authored separately without shaft linkage | Define `StairwellSpec` in `BuildingIR`; `ir.validate()` enforces cross-floor shaft IoU & `slab_with_stair_cutouts()` cuts the slab automatically |
 | Single floor DWG (`03_3F.dwg`) is flat (`Z=0`) in 3D view | 3D solids placed only in master model `00` | Embed floor `ArchModel3D` inside every floor DWG (or use T20 native `TDbWall` with `Height`) |

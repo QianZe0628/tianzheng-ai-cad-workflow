@@ -45,6 +45,7 @@ class T20NativeCompiler:
         strategy: str = "side_db",
         prototype_dir: str = "",
         dwg_version: str = "AC1027",
+        tarch_version: str = "t8",
     ):
         if strategy not in ("side_db", "live_worker"):
             raise ValueError("strategy must be 'side_db' or 'live_worker'")
@@ -52,6 +53,7 @@ class T20NativeCompiler:
         self.strategy = strategy
         self.prototype_dir = prototype_dir
         self.dwg_version = dwg_version
+        self.tarch_version = tarch_version
 
     def _find_prototype(self, kind: str) -> str:
         if not self.prototype_dir:
@@ -224,8 +226,14 @@ class T20NativeCompiler:
                     polylines.append({"points": [[x, y] for x, y in b.polygon], "closed": True, "layer": "BALC", "color": 3})
             self.client.bg_draw(sid, lines=lines, circles=circles, texts=texts, polylines=polylines)
 
-            # 4. Save AC1027 universal T20/T30 DWG
-            save_res = self.client.bg_save(sid, out_dwg, close_after=True, dwg_version=self.dwg_version)
+            # 4. Save universal 天正8 (T8) + AC1027 native 2D+3D DWG (T8/T20/T30 + pure AutoCAD)
+            save_res = self.client.bg_save(
+                sid,
+                out_dwg,
+                close_after=True,
+                dwg_version=self.dwg_version,
+                tarch_version=self.tarch_version,
+            )
             stats["save"] = save_res
             stats["ok"] = True
             return stats
@@ -258,7 +266,7 @@ class T20NativeCompiler:
                 total_walls += int(res.get("walls_created", len(segs)))
         lines, circles, texts = self._grid_primitives(ir, floor)
         self.client.primitives(lines=lines, circles=circles, texts=texts)
-        save_res = self.client.save(out_dwg, dwg_version=self.dwg_version)
+        save_res = self.client.save(out_dwg, dwg_version=self.dwg_version, tarch_version=self.tarch_version)
         return {"ok": True, "floor": floor.name, "strategy": "live_worker", "dwg": out_dwg, "walls": total_walls, "save": save_res}
 
     def compile_project(
@@ -308,6 +316,7 @@ class T20NativeCompiler:
                     "project_name": ir.project_name,
                     "target_edition": ir.target_edition,
                     "dwg_version": self.dwg_version,
+                    "tarch_version": self.tarch_version,
                     "floors": floor_table,
                 },
                 f,

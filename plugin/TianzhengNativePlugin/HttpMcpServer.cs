@@ -17,7 +17,7 @@ namespace TianzhengNativePlugin
     /// </summary>
     public class HttpMcpServer
     {
-        public const string SERVER_VERSION = "0.7.1";
+        public const string SERVER_VERSION = "0.8.0";
 
         private readonly int _port;
         private readonly string _prefix;
@@ -194,7 +194,7 @@ namespace TianzhengNativePlugin
                     { "protocolVersion", "2025-03-26" },
                     { "capabilities", new Dictionary<string, object> { { "tools", new Dictionary<string, object> { { "listChanged", false } } } } },
                     { "serverInfo", new Dictionary<string, object> { { "name", "tianzheng-native-mcp" }, { "version", SERVER_VERSION } } },
-                    { "instructions", "Native in-process Tianzheng T20 (Primary) / T30 / AutoCAD 2019-2025 MCP server (v0.7.0) with Zero-RVA dynamic PE symbol resolution (TianzhengNativeResolver), direct zero-prototype TDbWall/TDbSlab/TDbSlopeRoof creation, native wall-opening binder, native column section sizing, Prototype Cloner, Dual Background Modes, AC1027 default DWG saving, and GB/T A3 Vector PDF Plotter." }
+                    { "instructions", "Native in-process Tianzheng T20 (V6-V10) & T30 / AutoCAD 2019-2025 MCP server (v0.8.0) with Zero-RVA dynamic PE symbol resolution + multi-site layout voting (TianzhengNativeResolver), zero-dialog universal 天正8 (T8) + AC1027 native 2D+3D saving (TchGeLib::g_nSaveTArchVer + PROXYGRAPHICS=1), direct zero-prototype TDbWall/TDbSlab/TDbSlopeRoof creation, T20+T30 native wall-opening binder, native column section sizing, Prototype Cloner, Dual Background Modes, and GB/T A3 Vector PDF Plotter." }
                 };
             }
             if (method == "ping") return new Dictionary<string, object>();
@@ -422,10 +422,12 @@ namespace TianzhengNativePlugin
                     new Dictionary<string, object> { { "template", new Dictionary<string, object> { { "type", "string" } } }, { "background", BgProp() } }, null),
                 ToolDef("open_drawing", "Open an existing DWG file.",
                     new Dictionary<string, object> { { "path", new Dictionary<string, object> { { "type", "string" } } }, { "background", BgProp() } }, new[] { "path" }),
-                ToolDef("save_drawing", "Save active drawing directly to disk (defaults to AC1027 / AutoCAD 2013 for full T20 & T30 compatibility).",
+                ToolDef("save_drawing", "Save active drawing directly to disk (defaults to universal 天正8 [tarch_version='t8'] + AC1027 + PROXYGRAPHICS=1 so DWGs open 100% natively with identical 2D+3D in T8/T20/T30 and pure AutoCAD! Pass tarch_version='native' for host version).",
                     new Dictionary<string, object> {
                         { "path", new Dictionary<string, object> { { "type", "string" } } },
-                        { "dwg_version", new Dictionary<string, object> { { "type", "string" } } },
+                        { "dwg_version", new Dictionary<string, object> { { "type", "string" }, { "description", "AC1027 (default, 2013), AC1024 (2010), AC1021 (2007), AC1032 (2018), or current" } } },
+                        { "tarch_version", new Dictionary<string, object> { { "type", "string" }, { "description", "t8 (default, universal native 2D+3D across T8/T20/T30), t20, t3, or native" } } },
+                        { "proxy_graphics", new Dictionary<string, object> { { "type", "boolean" }, { "description", "Save AutoCAD proxy graphics for pure AutoCAD preview (default true)" } } },
                         { "background", BgProp() }
                     }, null),
                 ToolDef("cancel_command", "Cancel active command.", new Dictionary<string, object> { { "background", BgProp() } }, null),
@@ -528,11 +530,13 @@ namespace TianzhengNativePlugin
                         { "session_id", new Dictionary<string, object> { { "type", "string" } } },
                         { "limit", new Dictionary<string, object> { { "type", "integer" } } }
                     }, new[] { "session_id" }),
-                ToolDef("bg_save_drawing", "Save an off-screen Side Database directly to a .dwg file on disk (defaults to AC1027 for full T20 & T30 compatibility, zero UI touch!).",
+                ToolDef("bg_save_drawing", "Save an off-screen Side Database directly to a .dwg file on disk (defaults to universal 天正8 [tarch_version='t8'] + AC1027 + PROXYGRAPHICS=1 so DWGs open 100% natively with identical 2D+3D in T8/T20/T30 and pure AutoCAD! Zero UI touch!).",
                     new Dictionary<string, object> {
                         { "session_id", new Dictionary<string, object> { { "type", "string" } } },
                         { "path", new Dictionary<string, object> { { "type", "string" } } },
-                        { "dwg_version", new Dictionary<string, object> { { "type", "string" } } },
+                        { "dwg_version", new Dictionary<string, object> { { "type", "string" }, { "description", "AC1027 (default, 2013), AC1024 (2010), AC1021 (2007), AC1032 (2018), or current" } } },
+                        { "tarch_version", new Dictionary<string, object> { { "type", "string" }, { "description", "t8 (default, universal native 2D+3D across T8/T20/T30), t20, t3, or native" } } },
+                        { "proxy_graphics", new Dictionary<string, object> { { "type", "boolean" }, { "description", "Save AutoCAD proxy graphics for pure AutoCAD preview (default true)" } } },
                         { "close_after", new Dictionary<string, object> { { "type", "boolean" } } }
                     }, new[] { "session_id", "path" }),
                 ToolDef("bg_close_drawing", "Dispose an off-screen Side Database session.",

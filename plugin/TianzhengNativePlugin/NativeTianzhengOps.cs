@@ -398,9 +398,14 @@ namespace TianzhengNativePlugin
             var setOutline = Fn<Del_VoidThisPtr>(TianzhengNativeResolver.SYM_ColData_SetOutlinePoly);
             var setHeight = Fn<Del_VoidThisDouble>(TianzhengNativeResolver.SYM_ColData_SetHeight);
             var setElev = Fn<Del_VoidThisDouble>(TianzhengNativeResolver.SYM_ColData_SetElevation);
-            var setSecB = Fn<Del_VoidThisDouble>(TianzhengNativeResolver.SYM_Col_SetSecParaB);
-            var setSecH = Fn<Del_VoidThisDouble>(TianzhengNativeResolver.SYM_Col_SetSecParaH);
-            var updateWalls = Fn<Del_VoidThis>(TianzhengNativeResolver.SYM_Col_UpdateAssocWallGraphics);
+            // SetSecParaB / SetSecParaH exist in T30 (sys24x64) but are absent in real T20 V10 (sys23x64).
+            // Use TryResolve so column resizing works cleanly on BOTH T20 V10 and T30!
+            Del_VoidThisDouble setSecB = null;
+            Del_VoidThisDouble setSecH = null;
+            TianzhengNativeResolver.TryResolve<Del_VoidThisDouble>(TianzhengNativeResolver.SYM_Col_SetSecParaB, out setSecB);
+            TianzhengNativeResolver.TryResolve<Del_VoidThisDouble>(TianzhengNativeResolver.SYM_Col_SetSecParaH, out setSecH);
+            Del_VoidThis updateWalls = null;
+            TianzhengNativeResolver.TryResolve<Del_VoidThis>(TianzhengNativeResolver.SYM_Col_UpdateAssocWallGraphics, out updateWalls);
 
             IntPtr bufLoc = AllocZeroed(32);
             IntPtr bufPar = AllocZeroed(32);
@@ -436,9 +441,9 @@ namespace TianzhengNativePlugin
                         Fn<Del_PtrThisPtr>(TianzhengNativeResolver.SYM_CurveSeg_AssignCircle)(seg, circle);
                         Fn<Del_VoidThisPtr>(TianzhengNativeResolver.SYM_CurveSeg_AsPoly2D)(seg, poly);
 
-                        // SetSecParaB/H calls assertWriteEnabled(true, true)
-                        setSecB(pCol, dia);
-                        setSecH(pCol, dia);
+                        // SetSecParaB/H calls assertWriteEnabled(true, true) when exported (T30)
+                        if (setSecB != null) setSecB(pCol, dia);
+                        if (setSecH != null) setSecH(pCol, dia);
                         setShape(pData, 2); // Circular
                         setOutline(pData, poly);
                         WritePoint3(bufLoc, loc[0], loc[1], targetZ);
@@ -480,8 +485,8 @@ namespace TianzhengNativePlugin
                     IntPtr poly = CreateClosedPoly2D(corners, targetZ);
                     try
                     {
-                        setSecB(pCol, w);
-                        setSecH(pCol, d);
+                        if (setSecB != null) setSecB(pCol, w);
+                        if (setSecH != null) setSecH(pCol, d);
                         setShape(pData, 1); // Rectangular
                         setOutline(pData, poly);
                         WritePoint3(bufLoc, cx, cy, targetZ);
@@ -495,14 +500,14 @@ namespace TianzhengNativePlugin
 
                 if (height.HasValue && height.Value > 0)
                 {
-                    if (!wantRect && !wantCircle)
+                    if (!wantRect && !wantCircle && setSecB != null)
                         setSecB(pCol, curPar[0] > 1.0 ? curPar[0] : 400.0);
                     setHeight(pData, height.Value);
                 }
 
                 if (elevation.HasValue)
                 {
-                    if (!wantRect && !wantCircle && !height.HasValue)
+                    if (!wantRect && !wantCircle && !height.HasValue && setSecB != null)
                         setSecB(pCol, curPar[0] > 1.0 ? curPar[0] : 400.0);
                     setElev(pData, elevation.Value);
                     IntPtr pOutline = IntPtr.Add(pData, 0x28);
@@ -510,7 +515,7 @@ namespace TianzhengNativePlugin
                 }
 
                 try { colEnt.RecordGraphicsModified(true); } catch { }
-                try { updateWalls(pCol); } catch { }
+                if (updateWalls != null) { try { updateWalls(pCol); } catch { } }
 
                 return ReadColumnNativeInfo(colEnt);
             }

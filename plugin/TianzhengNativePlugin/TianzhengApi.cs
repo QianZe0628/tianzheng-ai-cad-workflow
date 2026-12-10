@@ -1025,33 +1025,60 @@ namespace TianzhengNativePlugin
         {
             string path = JsonHelper.GetString(args, "path", "");
             string dwgVerStr = JsonHelper.GetString(args, "dwg_version", "AC1027");
-            DwgVersion saveVer = DwgVersion.AC1027; // AutoCAD 2013-2024 & Tianzheng T20/T30 compatible!
-            if (string.Equals(dwgVerStr, "current", StringComparison.OrdinalIgnoreCase)) saveVer = DwgVersion.Current;
-            else if (string.Equals(dwgVerStr, "AC1032", StringComparison.OrdinalIgnoreCase)) saveVer = DwgVersion.AC1032;
-            else if (string.Equals(dwgVerStr, "AC1024", StringComparison.OrdinalIgnoreCase)) saveVer = DwgVersion.AC1024;
+            string tarchVerStr = JsonHelper.GetString(args, "tarch_version", "t8");
+            bool proxyGraphics = JsonHelper.GetBool(args, "proxy_graphics", true);
+            DwgVersion saveVer = TianzhengNativeResolver.ParseDwgVersion(dwgVerStr);
 
             return (Dictionary<string, object>)CadDispatcher.InvokeInCommand(() =>
             {
                 Document doc = ActiveDoc();
                 string target = string.IsNullOrWhiteSpace(path) ? doc.Name : path;
                 bool sameFile = string.Equals(Path.GetFullPath(target), Path.GetFullPath(doc.Name), StringComparison.OrdinalIgnoreCase);
+                Dictionary<string, object> saveMeta;
+
                 if (sameFile)
                 {
-                    doc.Editor.Command("_.QSAVE");
+                    if (proxyGraphics)
+                    {
+                        try { doc.Database.Saveproxygraphics = 1; } catch { }
+                    }
+                    int requestedVer = TianzhengNativeResolver.ParseTArchVersion(tarchVerStr);
+                    int appliedVer, hostVer;
+                    TianzhengNativeResolver.WithSaveTArchVersion(requestedVer, () =>
+                    {
+                        doc.Editor.Command("_.QSAVE");
+                    }, out appliedVer, out hostVer);
+                    saveMeta = new Dictionary<string, object>
+                    {
+                        { "dwg_version", saveVer.ToString() },
+                        { "tarch_version_requested", string.IsNullOrWhiteSpace(tarchVerStr) ? "t8" : tarchVerStr },
+                        { "tarch_version_applied", appliedVer },
+                        { "tarch_version_label", TianzhengNativeResolver.FormatTArchVersionName(appliedVer) },
+                        { "tarch_version_host", hostVer },
+                        { "proxy_graphics", proxyGraphics }
+                    };
                 }
                 else
                 {
-                    string dir = Path.GetDirectoryName(target);
-                    if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
-                        Directory.CreateDirectory(dir);
-                    doc.Database.SaveAs(target, saveVer);
+                    // Never strip dictionaries from user's live foreground document (cleanFutureDicts=false)
+                    saveMeta = TianzhengNativeResolver.SaveDatabaseUniversal(
+                        doc.Database,
+                        target,
+                        saveVer,
+                        tarchVerStr,
+                        proxyGraphics,
+                        cleanFutureDicts: false);
                 }
-                return new Dictionary<string, object>
+
+                long size = File.Exists(target) ? new FileInfo(target).Length : 0;
+                var resp = new Dictionary<string, object>
                 {
                     { "ok", true },
                     { "saved_to", target },
-                    { "dwg_version", saveVer.ToString() }
+                    { "bytes", size }
                 };
+                foreach (var kv in saveMeta) resp[kv.Key] = kv.Value;
+                return resp;
             }, 30000);
         }
 
@@ -1105,7 +1132,8 @@ namespace TianzhengNativePlugin
                                 var ids = new ObjectIdCollection { id };
                                 var map = new IdMapping();
                                 srcDb.WblockCloneObjects(ids, dstMsId, map, DuplicateRecordCloning.Ignore, false);
-                                tmpDb.SaveAs(outPath, DwgVersion.AC1027);
+                                TianzhengNativeResolver.SaveDatabaseUniversal(
+                                    tmpDb, outPath, DwgVersion.AC1027, "t8", true, cleanFutureDicts: true);
                             }
                             seenKinds.Add(kind);
                             exported[kind] = outPath;
