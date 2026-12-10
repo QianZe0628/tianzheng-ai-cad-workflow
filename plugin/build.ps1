@@ -1,4 +1,4 @@
-param(
+﻿param(
     [ValidateSet("Auto", "R23", "R24", "All")]
     [string]$Target = "Auto",
     [string]$OutName = "TianzhengNativePlugin.dll",
@@ -59,6 +59,7 @@ $SrcFiles = @(
     (Join-Path $SrcDir "CadDispatcher.cs"),
     (Join-Path $SrcDir "TianzhengApi.cs"),
     (Join-Path $SrcDir "SideDbEngine.cs"),
+    (Join-Path $SrcDir "WallOpeningBinder.cs"),
     (Join-Path $SrcDir "PlotEngineApi.cs"),
     (Join-Path $SrcDir "BackgroundWorker.cs"),
     (Join-Path $SrcDir "HttpMcpServer.cs"),

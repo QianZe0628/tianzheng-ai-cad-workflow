@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
@@ -517,105 +517,115 @@ namespace TianzhengNativePlugin
                             tr.Commit();
                         }
 
-                        foreach (object obj in segs)
+                        // ---- OPTIMIZED: single transaction for the whole batch ----
+                        // Was: one StartTransaction()/Commit() per wall (dominant cost).
+                        // Now: all clones + grips + COM writes inside ONE transaction.
+                        var comTypeCache = new Dictionary<string, System.Reflection.PropertyInfo[]>();
+                        using (Transaction tr = dstDb.TransactionManager.StartTransaction())
                         {
-                            var d = obj as Dictionary<string, object>;
-                            if (d == null) continue;
-                            double x1 = JsonHelper.GetDouble(d, "x1", 0);
-                            double y1 = JsonHelper.GetDouble(d, "y1", 0);
-                            double x2 = JsonHelper.GetDouble(d, "x2", 0);
-                            double y2 = JsonHelper.GetDouble(d, "y2", 0);
-
-                            var ids = new ObjectIdCollection();
-                            ids.Add(protoId);
-                            var mapping = new IdMapping();
-                            srcDb.WblockCloneObjects(ids, dstMsId, mapping, DuplicateRecordCloning.Ignore, false);
-
-                            if (!mapping.Contains(protoId))
+                            foreach (object obj in segs)
                             {
-                                errors.Add("WblockCloneObjects failed to map proto wall.");
-                                continue;
-                            }
-                            ObjectId newId = mapping[protoId].Value;
+                                var d = obj as Dictionary<string, object>;
+                                if (d == null) continue;
+                                double x1 = JsonHelper.GetDouble(d, "x1", 0);
+                                double y1 = JsonHelper.GetDouble(d, "y1", 0);
+                                double x2 = JsonHelper.GetDouble(d, "x2", 0);
+                                double y2 = JsonHelper.GetDouble(d, "y2", 0);
 
-                            using (Transaction tr = dstDb.TransactionManager.StartTransaction())
-                            {
-                                Entity ent = tr.GetObject(newId, OpenMode.ForWrite) as Entity;
-                                if (ent != null)
+                                var ids = new ObjectIdCollection();
+                                ids.Add(protoId);
+                                var mapping = new IdMapping();
+                                srcDb.WblockCloneObjects(ids, dstMsId, mapping, DuplicateRecordCloning.Ignore, false);
+
+                                if (!mapping.Contains(protoId))
                                 {
-                                    // Stretch wall start/end via GripPoints!
-                                    var grips = new Point3dCollection();
-                                    var osnaps = new IntegerCollection();
-                                    var geomIds = new IntegerCollection();
-                                    ent.GetGripPoints(grips, osnaps, geomIds);
-                                    if (gripDebug.Count == 0)
-                                    {
-                                        var sb = new System.Text.StringBuilder();
-                                        sb.Append("count=").Append(grips.Count);
-                                        for (int gi = 0; gi < grips.Count; gi++)
-                                            sb.AppendFormat(" [{0}]=({1:F0},{2:F0},{3:F0})", gi, grips[gi].X, grips[gi].Y, grips[gi].Z);
-                                        gripDebug.Add(sb.ToString());
-                                    }
-
-                                    if (grips.Count >= 2)
-                                    {
-                                        // Find start grip (closest to min X) and end grip (farthest from start)
-                                        int idxStart = 0;
-                                        int idxEnd = grips.Count - 1;
-                                        double bestDist = -1;
-                                        for (int i = 0; i < grips.Count; i++)
-                                        {
-                                            for (int j = i + 1; j < grips.Count; j++)
-                                            {
-                                                double dist = grips[i].DistanceTo(grips[j]);
-                                                if (dist > bestDist)
-                                                {
-                                                    bestDist = dist;
-                                                    idxStart = i;
-                                                    idxEnd = j;
-                                                }
-                                            }
-                                        }
-                                        // Move start grip -> (x1, y1, 0), then re-read grips and move end grip -> (x2, y2, 0)
-                                        var ic1 = new IntegerCollection();
-                                        ic1.Add(idxStart);
-                                        ent.MoveGripPointsAt(ic1, new Point3d(x1, y1, 0) - grips[idxStart]);
-
-                                        var grips2 = new Point3dCollection();
-                                        ent.GetGripPoints(grips2, new IntegerCollection(), new IntegerCollection());
-                                        var ic2 = new IntegerCollection();
-                                        ic2.Add(idxEnd);
-                                        ent.MoveGripPointsAt(ic2, new Point3d(x2, y2, 0) - grips2[idxEnd]);
-                                    }
-
-                                    // Apply elevation via Z displacement if non-zero
-                                    if (Math.Abs(elevation) > 0.1)
-                                    {
-                                        ent.TransformBy(Matrix3d.Displacement(new Vector3d(0, 0, elevation)));
-                                    }
-
-                                    // Try COM properties (may or may not be available on side DB)
-                                    try
-                                    {
-                                        object comObj = ent.AcadObject;
-                                        if (comObj != null)
-                                        {
-                                            double half = thickness / 2.0;
-                                            comObj.GetType().InvokeMember("Height", BindingFlags.SetProperty, null, comObj, new object[] { height });
-                                            comObj.GetType().InvokeMember("LeftWidth", BindingFlags.SetProperty, null, comObj, new object[] { half });
-                                            comObj.GetType().InvokeMember("RightWidth", BindingFlags.SetProperty, null, comObj, new object[] { half });
-                                            if (!string.IsNullOrWhiteSpace(usage))
-                                                comObj.GetType().InvokeMember("Usage", BindingFlags.SetProperty, null, comObj, new object[] { usage });
-                                        }
-                                    }
-                                    catch (Exception cex)
-                                    {
-                                        if (errors.Count < 3) errors.Add("COM(side-db): " + cex.Message);
-                                    }
-                                    created++;
+                                    errors.Add("WblockCloneObjects failed to map proto wall.");
+                                    continue;
                                 }
-                                tr.Commit();
+                                ObjectId newId = mapping[protoId].Value;
+
+                                Entity ent = tr.GetObject(newId, OpenMode.ForWrite) as Entity;
+                                if (ent == null) continue;
+
+                                // Stretch wall start/end via GripPoints
+                                var grips = new Point3dCollection();
+                                ent.GetGripPoints(grips, new IntegerCollection(), new IntegerCollection());
+                                if (gripDebug.Count == 0)
+                                {
+                                    var sb = new System.Text.StringBuilder();
+                                    sb.Append("count=").Append(grips.Count);
+                                    for (int gi = 0; gi < grips.Count; gi++)
+                                        sb.AppendFormat(" [{0}]=({1:F0},{2:F0},{3:F0})", gi, grips[gi].X, grips[gi].Y, grips[gi].Z);
+                                    gripDebug.Add(sb.ToString());
+                                }
+
+                                if (grips.Count >= 2)
+                                {
+                                    int idxStart = 0;
+                                    int idxEnd = grips.Count - 1;
+                                    double bestDist = -1;
+                                    for (int a = 0; a < grips.Count; a++)
+                                    {
+                                        for (int b = a + 1; b < grips.Count; b++)
+                                        {
+                                            double dist = grips[a].DistanceTo(grips[b]);
+                                            if (dist > bestDist) { bestDist = dist; idxStart = a; idxEnd = b; }
+                                        }
+                                    }
+                                    var ic1 = new IntegerCollection();
+                                    ic1.Add(idxStart);
+                                    ent.MoveGripPointsAt(ic1, new Point3d(x1, y1, 0) - grips[idxStart]);
+
+                                    var grips2 = new Point3dCollection();
+                                    ent.GetGripPoints(grips2, new IntegerCollection(), new IntegerCollection());
+                                    var ic2 = new IntegerCollection();
+                                    ic2.Add(idxEnd);
+                                    ent.MoveGripPointsAt(ic2, new Point3d(x2, y2, 0) - grips2[idxEnd]);
+                                }
+
+                                if (Math.Abs(elevation) > 0.1)
+                                    ent.TransformBy(Matrix3d.Displacement(new Vector3d(0, 0, elevation)));
+
+                                // COM properties: cached PropertyInfo instead of string lookup per call
+                                try
+                                {
+                                    object comObj = ent.AcadObject;
+                                    if (comObj != null)
+                                    {
+                                        Type ct = comObj.GetType();
+                                        string key = ct.AssemblyQualifiedName ?? ct.FullName ?? "?";
+                                        System.Reflection.PropertyInfo[] props;
+                                        if (!comTypeCache.TryGetValue(key, out props))
+                                        {
+                                            props = ct.GetProperties(
+                                                System.Reflection.BindingFlags.Public |
+                                                System.Reflection.BindingFlags.Instance);
+                                            comTypeCache[key] = props;
+                                        }
+                                        System.Reflection.PropertyInfo piHeight = null, piLW = null, piRW = null, piUsage = null;
+                                        for (int pi = 0; pi < props.Length; pi++)
+                                        {
+                                            string pn = props[pi].Name;
+                                            if (pn == "Height") piHeight = props[pi];
+                                            else if (pn == "LeftWidth") piLW = props[pi];
+                                            else if (pn == "RightWidth") piRW = props[pi];
+                                            else if (pn == "Usage") piUsage = props[pi];
+                                        }
+                                        double half = thickness / 2.0;
+                                        if (piHeight != null && piHeight.CanWrite) piHeight.SetValue(comObj, height, null);
+                                        if (piLW != null && piLW.CanWrite) piLW.SetValue(comObj, half, null);
+                                        if (piRW != null && piRW.CanWrite) piRW.SetValue(comObj, half, null);
+                                        if (!string.IsNullOrWhiteSpace(usage) && piUsage != null && piUsage.CanWrite)
+                                            piUsage.SetValue(comObj, usage, null);
+                                    }
+                                }
+                                catch (Exception cex)
+                                {
+                                    if (errors.Count < 3) errors.Add("COM(side-db): " + cex.Message);
+                                }
+                                created++;
                             }
+                            tr.Commit();
                         }
                     }
                 }
@@ -701,15 +711,60 @@ namespace TianzhengNativePlugin
                                     !cls.StartsWith("TDb", StringComparison.OrdinalIgnoreCase))
                                     continue;
                                 protoId = id;
+                                // FIX: GeometricExtents throws for many Tianzheng objects
+                                // (TDbColumn / TDbOpening return none), leaving protoOrigin at
+                                // (0,0,0) and placing every clone at the prototype's own far
+                                // coordinates. Fall back to grip points, then Bounds.
+                                bool gotOrigin = false;
                                 try
                                 {
                                     Extents3d ext = ent.GeometricExtents;
-                                    protoOrigin = new Point3d(
-                                        (ext.MinPoint.X + ext.MaxPoint.X) / 2.0,
-                                        (ext.MinPoint.Y + ext.MaxPoint.Y) / 2.0,
-                                        ext.MinPoint.Z);
+                                    double cx = (ext.MinPoint.X + ext.MaxPoint.X) / 2.0;
+                                    double cy = (ext.MinPoint.Y + ext.MaxPoint.Y) / 2.0;
+                                    if (Math.Abs(cx) > 0.5 || Math.Abs(cy) > 0.5 || Math.Abs(ext.MinPoint.Z) > 0.5)
+                                    {
+                                        protoOrigin = new Point3d(cx, cy, ext.MinPoint.Z);
+                                        gotOrigin = true;
+                                    }
                                 }
                                 catch { }
+
+                                if (!gotOrigin)
+                                {
+                                    try
+                                    {
+                                        var gp = new Point3dCollection();
+                                        ent.GetGripPoints(gp, new IntegerCollection(), new IntegerCollection());
+                                        if (gp.Count > 0)
+                                        {
+                                            double sx = 0, sy = 0, sz = 0;
+                                            for (int gi = 0; gi < gp.Count; gi++) { sx += gp[gi].X; sy += gp[gi].Y; sz += gp[gi].Z; }
+                                            protoOrigin = new Point3d(sx / gp.Count, sy / gp.Count, sz / gp.Count);
+                                            gotOrigin = true;
+                                        }
+                                    }
+                                    catch { }
+                                }
+
+                                if (!gotOrigin)
+                                {
+                                    try
+                                    {
+                                        if (ent.Bounds.HasValue)
+                                        {
+                                            Extents3d e2 = ent.Bounds.Value;
+                                            protoOrigin = new Point3d(
+                                                (e2.MinPoint.X + e2.MaxPoint.X) / 2.0,
+                                                (e2.MinPoint.Y + e2.MaxPoint.Y) / 2.0,
+                                                e2.MinPoint.Z);
+                                            gotOrigin = true;
+                                        }
+                                    }
+                                    catch { }
+                                }
+
+                                if (!gotOrigin && notes.Count < 8)
+                                    notes.Add("protoOrigin=(0,0,0) fallback for " + cls);
                                 break;
                             }
                             trSrc.Commit();
@@ -761,21 +816,38 @@ namespace TianzhengNativePlugin
                                             {
                                                 foreach (var kv in props)
                                                 {
+                                                    // FIX: value must be boxed to the EXACT type the
+                                                    // COM property expects. Passing a raw object from
+                                                    // JSON caused misaligned values (e.g. Width wrote a
+                                                    // garbage huge number). Resolve the PropertyInfo and
+                                                    // convert accordingly.
                                                     try
                                                     {
-                                                        comObj.GetType().InvokeMember(kv.Key, BindingFlags.SetProperty, null, comObj, new[] { kv.Value });
+                                                        System.Reflection.PropertyInfo pi =
+                                                            comObj.GetType().GetProperty(kv.Key,
+                                                                BindingFlags.Public | BindingFlags.Instance);
+                                                        if (pi == null || !pi.CanWrite)
+                                                        {
+                                                            if (notes.Count < 8) notes.Add(kv.Key + ": no writable property");
+                                                            continue;
+                                                        }
+                                                        object boxed;
+                                                        Type pt = pi.PropertyType;
+                                                        if (pt == typeof(string))
+                                                            boxed = Convert.ToString(kv.Value);
+                                                        else if (pt == typeof(bool))
+                                                            boxed = Convert.ToBoolean(kv.Value);
+                                                        else if (pt == typeof(int))
+                                                            boxed = Convert.ToInt32(Convert.ToDouble(kv.Value));
+                                                        else if (pt == typeof(short))
+                                                            boxed = Convert.ToInt16(Convert.ToDouble(kv.Value));
+                                                        else
+                                                            boxed = Convert.ToDouble(kv.Value);
+                                                        pi.SetValue(comObj, boxed, null);
                                                     }
-                                                    catch
+                                                    catch (Exception pex)
                                                     {
-                                                        try
-                                                        {
-                                                            double dv = Convert.ToDouble(kv.Value);
-                                                            comObj.GetType().InvokeMember(kv.Key, BindingFlags.SetProperty, null, comObj, new object[] { dv });
-                                                        }
-                                                        catch (Exception pex)
-                                                        {
-                                                            if (notes.Count < 8) notes.Add(kv.Key + ": " + pex.Message);
-                                                        }
+                                                        if (notes.Count < 8) notes.Add(kv.Key + ": " + pex.Message);
                                                     }
                                                 }
                                             }

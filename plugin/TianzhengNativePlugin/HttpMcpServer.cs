@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -281,6 +281,7 @@ namespace TianzhengNativePlugin
                 case "bg_draw": return SideDbEngine.BatchDraw(args);
                 case "bg_clone_walls": return SideDbEngine.CloneWallsFromTemplate(args);
                 case "bg_clone_objects": return SideDbEngine.CloneObjectsFromPrototype(args);
+                case "bind_openings_to_walls": return WallOpeningBinder.Bind(args);
                 case "bg_set_view_3d": return SideDbEngine.SetView3D(args);
                 case "bg_inspect": return SideDbEngine.Inspect(args);
                 case "bg_save_drawing": return SideDbEngine.SaveDrawing(args);
@@ -459,6 +460,11 @@ namespace TianzhengNativePlugin
                         { "filter_class", new Dictionary<string, object> { { "type", "string" } } },
                         { "instances", new Dictionary<string, object> { { "type", "array" } } }
                     }, new[] { "session_id", "instances" }),
+                ToolDef("bind_openings_to_walls", "Bind floating TDbOpening clones onto their host TDbWall by calling the native TDbWall::AddOpeningId / TDbOpening::AddLinkOpeningId, so the wall actually cuts the hole.",
+                    new Dictionary<string, object> {
+                        { "tolerance", new Dictionary<string, object> { { "type", "number" }, { "description", "max distance (mm) from opening centre to wall axis; default 260" } } },
+                        { "dry_run", new Dictionary<string, object> { { "type", "boolean" }, { "description", "only report what would be bound" } } }
+                    }, null),
                 ToolDef("bg_set_view_3d", "Set 3D isometric view & visual style directly inside an off-screen Side Database.",
                     new Dictionary<string, object> {
                         { "session_id", new Dictionary<string, object> { { "type", "string" } } },
