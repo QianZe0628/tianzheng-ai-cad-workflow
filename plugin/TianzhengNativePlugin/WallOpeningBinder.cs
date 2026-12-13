@@ -393,6 +393,7 @@ namespace TianzhengNativePlugin
                                 {
                                     bound++;
                                     if (fnUpdateWallGfx != null) { try { fnUpdateWallGfx(pOp); } catch { } }
+                                    try { NativeTianzhengOps.ResetOpeningLabelPosNative(opEnt); } catch { }
                                     try { opEnt.RecordGraphicsModified(true); } catch { }
                                     try { wallEnt.RecordGraphicsModified(true); } catch { }
 

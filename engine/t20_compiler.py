@@ -218,13 +218,31 @@ class T20NativeCompiler:
                     except Exception as exc:
                         stats["objects"]["slab_fallback"] = str(exc)
 
-            # 3. Grid axes, axis bubbles, room labels, and floor slab outline
+            # 3. Grid axes, axis bubbles, room labels, native TDbDimension2 outer grid chains, and balcony outlines
             lines, circles, texts = self._grid_primitives(ir, floor)
             polylines = []
             for b in floor.balconies:
                 if len(b.polygon) >= 3:
                     polylines.append({"points": [[x, y] for x, y in b.polygon], "closed": True, "layer": "BALC", "color": 3})
             self.client.bg_draw(sid, lines=lines, circles=circles, texts=texts, polylines=polylines)
+
+            # 3b. v0.9.0: Native Tianzheng continuous architectural dimension chains along outer grids
+            if hasattr(self.client, "bg_dimensions") and ir.grid_x and ir.grid_y:
+                xs = sorted(float(v) for _, v in ir.grid_x)
+                ys = sorted(float(v) for _, v in ir.grid_y)
+                dim_specs: list[dict[str, Any]] = []
+                if len(xs) >= 2:
+                    dim_specs.append({"points": [[x, ys[0]] for x in xs], "offset": -900.0})
+                    dim_specs.append({"points": [[xs[0], ys[0]], [xs[-1], ys[0]]], "offset": -1500.0})
+                if len(ys) >= 2:
+                    dim_specs.append({"points": [[xs[0], y] for y in ys], "offset": 900.0})
+                    dim_specs.append({"points": [[xs[0], ys[0]], [xs[0], ys[-1]]], "offset": 1500.0})
+                if dim_specs:
+                    try:
+                        r_dim = self.client.bg_dimensions(sid, dim_specs, scale=100.0)
+                        stats["objects"]["dimensions"] = r_dim.get("created_count", 0)
+                    except Exception as exc:
+                        stats["objects"]["dimensions_fallback"] = str(exc)
 
             # 4. Save universal 天正8 (T8) + AC1027 native 2D+3D DWG (T8/T20/T30 + pure AutoCAD)
             save_res = self.client.bg_save(

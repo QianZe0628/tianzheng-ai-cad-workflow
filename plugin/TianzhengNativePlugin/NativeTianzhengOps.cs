@@ -43,6 +43,18 @@ namespace TianzhengNativePlugin
         private delegate void Del_VoidThisWStr(IntPtr self, [MarshalAs(UnmanagedType.LPWStr)] string s);
 
         [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+        private delegate void Del_VoidThisBool(IntPtr self, [MarshalAs(UnmanagedType.I1)] bool v);
+
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+        private delegate void Del_VoidThisDoubleInt(IntPtr self, double v, int flag);
+
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+        private delegate int Del_IntThisWStr(IntPtr self, [MarshalAs(UnmanagedType.LPWStr)] string s);
+
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+        private delegate void Del_VoidThisIntWStr(IntPtr self, int idx, [MarshalAs(UnmanagedType.LPWStr)] string s);
+
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)]
         private delegate int Del_IntThis(IntPtr self);
 
         [UnmanagedFunctionPointer(CallingConvention.Winapi)]
@@ -383,7 +395,8 @@ namespace TianzhengNativePlugin
             double? depth,
             double? diameter,
             double? height,
-            double? elevation)
+            double? elevation,
+            double? rotationRadOverride = null)
         {
             if (colEnt == null) throw new ArgumentNullException("colEnt");
             IntPtr pCol = colEnt.UnmanagedObject;
@@ -412,16 +425,27 @@ namespace TianzhengNativePlugin
             try
             {
                 getLoc(pData, bufLoc);
-                getParams(pData, bufPar);
                 double[] loc = ReadPoint3(bufLoc);
-                double[] curPar = ReadPoint3(bufPar);
-                double rot = getRot(pData);
+                double rot = rotationRadOverride.HasValue ? rotationRadOverride.Value : getRot(pData);
                 if (double.IsNaN(rot) || double.IsInfinity(rot)) rot = 0.0;
 
                 double targetZ = elevation.HasValue ? elevation.Value : loc[2];
 
                 bool wantCircle = diameter.HasValue && diameter.Value > 1.0 && !width.HasValue && !depth.HasValue;
                 bool wantRect = width.HasValue || depth.HasValue;
+
+                // CRITICAL: On a brand-new RXClass.Create("TDbColumn"), SectionShape==0 with an empty
+                // m_outlinePoly; calling TColumnData::GetParameters() dereferences m_outlinePoly[0] (NULL)!
+                // Only query existing parameters when resizing an existing column with partial dimensions.
+                double[] curPar = new double[] { 400.0, 400.0, 0.0 };
+                bool needExistingParams =
+                    (!wantCircle && !wantRect) ||
+                    (wantRect && (!(width.HasValue && width.Value > 1.0) || !(depth.HasValue && depth.Value > 1.0)));
+                if (needExistingParams)
+                {
+                    getParams(pData, bufPar);
+                    curPar = ReadPoint3(bufPar);
+                }
 
                 if (wantCircle)
                 {
@@ -686,20 +710,77 @@ namespace TianzhengNativePlugin
         // =========================================================================
         // 3. NATIVE TDbSlab & TDbSlopeRoof CREATION (ZERO COMMANDS, ZERO RVAs!)
         // =========================================================================
+        private static ObjectId EnsureLayerId(Database db, Transaction tr, string layerName, short colorIndex)
+        {
+            if (string.IsNullOrWhiteSpace(layerName)) return ObjectId.Null;
+            LayerTable lt = (LayerTable)tr.GetObject(db.LayerTableId, OpenMode.ForRead);
+            if (lt.Has(layerName)) return lt[layerName];
+            lt.UpgradeOpen();
+            var ltr = new LayerTableRecord { Name = layerName };
+            if (colorIndex > 0 && colorIndex <= 255)
+                ltr.Color = Color.FromColorIndex(ColorMethod.ByAci, colorIndex);
+            ObjectId id = lt.Add(ltr);
+            tr.AddNewlyCreatedDBObject(ltr, true);
+            return id;
+        }
+
         private static void EnsureLayer(Database db, Transaction tr, string layerName, short colorIndex)
         {
-            if (string.IsNullOrWhiteSpace(layerName)) return;
-            LayerTable lt = (LayerTable)tr.GetObject(db.LayerTableId, OpenMode.ForRead);
-            if (!lt.Has(layerName))
+            EnsureLayerId(db, tr, layerName, colorIndex);
+        }
+
+        private static ObjectId EnsureFangSongTextStyle(Database db, Transaction tr)
+        {
+            TextStyleTable tst = (TextStyleTable)tr.GetObject(db.TextStyleTableId, OpenMode.ForRead);
+            if (tst.Has("GB_FS")) return tst["GB_FS"];
+            try
             {
-                lt.UpgradeOpen();
-                var ltr = new LayerTableRecord();
-                ltr.Name = layerName;
-                if (colorIndex > 0 && colorIndex <= 255)
-                    ltr.Color = Color.FromColorIndex(ColorMethod.ByAci, colorIndex);
-                lt.Add(ltr);
-                tr.AddNewlyCreatedDBObject(ltr, true);
+                tst.UpgradeOpen();
+                var rec = new TextStyleTableRecord
+                {
+                    Name = "GB_FS",
+                    XScale = 0.78,
+                    Font = new Autodesk.AutoCAD.GraphicsInterface.FontDescriptor("FangSong", false, false, 134, 49)
+                };
+                ObjectId id = tst.Add(rec);
+                tr.AddNewlyCreatedDBObject(rec, true);
+                return id;
             }
+            catch
+            {
+                return tst.Has("Standard") ? tst["Standard"] : db.Textstyle;
+            }
+        }
+
+        private static ObjectId EnsureArchDimStyle(Database db, Transaction tr, double scale)
+        {
+            string styleName = "TZAI_ARCH_DIM";
+            DimStyleTable dst = (DimStyleTable)tr.GetObject(db.DimStyleTableId, OpenMode.ForRead);
+            if (dst.Has(styleName)) return dst[styleName];
+
+            ObjectId txtStyleId = EnsureFangSongTextStyle(db, tr);
+            dst.UpgradeOpen();
+            var dsr = new DimStyleTableRecord
+            {
+                Name = styleName,
+                Dimtxsty = txtStyleId,
+                Dimtxt = 3.0,
+                Dimtsz = 1.5,
+                Dimasz = 2.0,
+                Dimtad = 1,
+                Dimdec = 0,
+                Dimscale = scale > 0.01 ? scale : 100.0,
+                Dimexo = 1.5,
+                Dimexe = 2.0,
+                Dimtih = false,
+                Dimtoh = false,
+                Dimclrd = Color.FromColorIndex(ColorMethod.ByLayer, 256),
+                Dimclre = Color.FromColorIndex(ColorMethod.ByLayer, 256),
+                Dimclrt = Color.FromColorIndex(ColorMethod.ByLayer, 256)
+            };
+            ObjectId id = dst.Add(dsr);
+            tr.AddNewlyCreatedDBObject(dsr, true);
+            return id;
         }
 
         private static List<Point2d> ParsePoint2List(System.Collections.IList rawPts)
@@ -1160,7 +1241,7 @@ namespace TianzhengNativePlugin
         {
             style2dId = ObjectId.Null;
             style3dId = ObjectId.Null;
-            if (string.IsNullOrWhiteSpace(styleProfile) || styleProfile == "door_single" || styleProfile == "hole")
+            if (string.IsNullOrWhiteSpace(styleProfile) || styleProfile == "hole")
                 return false;
 
             string key = styleProfile.ToUpperInvariant();
@@ -1185,7 +1266,16 @@ namespace TianzhengNativePlugin
                 style2dId = bt.Add(btr2);
                 tr.AddNewlyCreatedDBObject(btr2, true);
 
-                if (styleProfile == "window")
+                if (styleProfile == "door_single")
+                {
+                    // Classic architectural single-leaf swing door (left hinge at -0.5, 90-deg swing arc to +0.5)
+                    AppendLine2d(btr2, tr, -0.50, 0.0, -0.45, 0.0);
+                    AppendLine2d(btr2, tr, -0.45, 0.0, -0.45, 0.96);
+                    AppendLine2d(btr2, tr, -0.45, 0.96, -0.50, 0.96);
+                    AppendLine2d(btr2, tr, -0.50, 0.96, -0.50, 0.0);
+                    AppendArc2d(btr2, tr, -0.475, 0.0, 0.96, 0.0, 88.5);
+                }
+                else if (styleProfile == "window")
                 {
                     // Classic GB/T 4-line window sash: for Kind=1 Tianzheng scales X by Width and Y by WallThickness,
                     // so Y=+-0.50 sits flush with both wall faces and Y=+-0.14 draws crisp inner double-glass lines.
@@ -1246,7 +1336,16 @@ namespace TianzhengNativePlugin
                 style3dId = bt.Add(btr3);
                 tr.AddNewlyCreatedDBObject(btr3, true);
 
-                if (styleProfile == "window")
+                if (styleProfile == "door_single")
+                {
+                    // 3-sided outer door frame + single solid wood door leaf + dual lever handles
+                    AppendBoxFaces(btr3, tr, "3T_BAR", -450, -80,    0, -405, 80, 2100); // left jamb
+                    AppendBoxFaces(btr3, tr, "3T_BAR",  405, -80,    0,  450, 80, 2100); // right jamb
+                    AppendBoxFaces(btr3, tr, "3T_BAR", -405, -80, 2050,  405, 80, 2100); // head
+                    AppendBoxFaces(btr3, tr, "3T_DOOR", -405, -22, 5, 405, 22, 2045);    // wood door leaf
+                    AppendBoxFaces(btr3, tr, "3T_BAR",  300, -48, 970, 365, 48, 1050);   // lever handle
+                }
+                else if (styleProfile == "window")
                 {
                     // 4-sided outer frame
                     AppendBoxFaces(btr3, tr, "3T_BAR", -450, -70,    0,  450, 70,   60); // bottom sill frame
@@ -1414,6 +1513,1015 @@ namespace TianzhengNativePlugin
                 Marshal.WriteIntPtr(IntPtr.Add(pEnt, TianzhengNativeResolver.OffOpeningStyle3d), IntPtr.Zero);
             }
             try { openingEnt.RecordGraphicsModified(true); } catch { }
+        }
+
+        // =========================================================================
+        // 5. ZERO-PROTOTYPE DIRECT NATIVE FACTORIES (v0.9.0)
+        //    TDbColumn, TDbOpening, TDbRectStair — 100% RXClass.Create(), ZERO unit_*.dwg!
+        // =========================================================================
+
+        public static Entity CreateColumnNative(
+            Database db,
+            BlockTableRecord ms,
+            Transaction tr,
+            double x,
+            double y,
+            double elevation,
+            double rotationDeg,
+            double? width,
+            double? depth,
+            double? diameter,
+            double height,
+            string label,
+            string layer)
+        {
+            string lyr = string.IsNullOrWhiteSpace(layer) ? "COLU" : layer;
+            EnsureLayerId(db, tr, lyr, 7);
+
+            Entity colEnt = TianzhengNativeResolver.CreateNativeEntity("TDbColumn");
+            bool appended = false;
+            try
+            {
+                colEnt.SetDatabaseDefaults(db);
+                colEnt.Layer = lyr;
+                ms.AppendEntity(colEnt);
+                tr.AddNewlyCreatedDBObject(colEnt, true);
+                appended = true;
+
+                IntPtr pCol = colEnt.UnmanagedObject;
+                IntPtr pData = IntPtr.Add(pCol, TianzhengNativeResolver.OffColumnData);
+
+                IntPtr bufLoc = AllocZeroed(32);
+                try
+                {
+                    WritePoint3(bufLoc, x, y, elevation);
+                    Fn<Del_VoidThisPtr>(TianzhengNativeResolver.SYM_ColData_SetLocation)(pData, bufLoc);
+                }
+                finally { Marshal.FreeHGlobal(bufLoc); }
+
+                double? w = width;
+                double? d = depth;
+                if (!diameter.HasValue || diameter.Value <= 1.0)
+                {
+                    double cw = (w.HasValue && w.Value > 1.0) ? w.Value : ((d.HasValue && d.Value > 1.0) ? d.Value : 400.0);
+                    double cd = (d.HasValue && d.Value > 1.0) ? d.Value : cw;
+                    w = cw;
+                    d = cd;
+                    diameter = null;
+                }
+                else
+                {
+                    w = null;
+                    d = null;
+                }
+
+                double rotRad = rotationDeg * Math.PI / 180.0;
+                ResizeColumnNative(colEnt, w, d, diameter, height > 0 ? (double?)height : 3600.0, elevation, rotRad);
+
+                if (!string.IsNullOrWhiteSpace(label))
+                {
+                    Del_VoidThisWStr fnSetLbl;
+                    if (TianzhengNativeResolver.TryResolve<Del_VoidThisWStr>(TianzhengNativeResolver.SYM_Col_SetLabel, out fnSetLbl))
+                    {
+                        try { fnSetLbl(pCol, label.Trim()); } catch { }
+                    }
+                }
+
+                try { colEnt.RecordGraphicsModified(true); } catch { }
+                return colEnt;
+            }
+            catch
+            {
+                if (!appended && colEnt != null && !colEnt.IsDisposed) { try { colEnt.Dispose(); } catch { } }
+                throw;
+            }
+        }
+
+        public static void ResetOpeningLabelPosNative(Entity openingEnt)
+        {
+            if (openingEnt == null) return;
+            IntPtr pOp = openingEnt.UnmanagedObject;
+            if (pOp == IntPtr.Zero) return;
+            Del_PtrThisPtr fnGetDef;
+            Del_VoidThisPtr fnSetPos;
+            if (!TianzhengNativeResolver.TryResolve<Del_PtrThisPtr>(TianzhengNativeResolver.SYM_Opening_GetDefaultLabPos, out fnGetDef))
+                return;
+            if (!TianzhengNativeResolver.TryResolve<Del_VoidThisPtr>(TianzhengNativeResolver.SYM_OpeningData_SetLabelPos, out fnSetPos))
+                return;
+
+            IntPtr labBuf = AllocZeroed(32);
+            try
+            {
+                fnGetDef(pOp, labBuf);
+                double[] xyz = ReadPoint3(labBuf);
+                if (!double.IsNaN(xyz[0]) && !double.IsInfinity(xyz[0]) &&
+                    !double.IsNaN(xyz[1]) && !double.IsInfinity(xyz[1]))
+                {
+                    IntPtr pData = IntPtr.Add(pOp, TianzhengNativeResolver.OffOpeningData);
+                    fnSetPos(pData, labBuf);
+                }
+            }
+            catch { }
+            finally { Marshal.FreeHGlobal(labBuf); }
+        }
+
+        public static Entity CreateOpeningNative(
+            Database db,
+            BlockTableRecord ms,
+            Transaction tr,
+            double x,
+            double y,
+            double z,
+            double rotationDeg,
+            object rawKind,
+            string subKind,
+            double width,
+            double height,
+            double sill,
+            double thickness,
+            int quadrant,
+            string label,
+            string layer,
+            bool clearStyle2d = false,
+            bool clearStyle3d = false)
+        {
+            int parsedKind = ParseOpeningKind(rawKind) ?? 0;
+            string styleProfile = InferOpeningStyleProfile(rawKind) ?? (parsedKind == 1 ? "window" : (parsedKind == 2 ? "hole" : "door_single"));
+            string resolvedSubKind = !string.IsNullOrWhiteSpace(subKind) ? subKind : InferDefaultSubKind(rawKind);
+            bool isWindow = (parsedKind == 1 || parsedKind == 3 || parsedKind == 4 || parsedKind == 5);
+            bool isHole = (parsedKind == 2 || styleProfile == "hole");
+
+            string lyr = !string.IsNullOrWhiteSpace(layer) ? layer : (isWindow ? "WINDOW" : "DOOR");
+            EnsureLayerId(db, tr, lyr, (short)(isWindow ? 4 : 2));
+            ObjectId barLayerId = EnsureLayerId(db, tr, "3T_BAR", 7);
+            ObjectId glassLayerId = EnsureLayerId(db, tr, "3T_GLASS", 4);
+            ObjectId textStyleId = EnsureFangSongTextStyle(db, tr);
+
+            Entity opEnt = TianzhengNativeResolver.CreateNativeEntity("TDbOpening");
+            bool appended = false;
+            try
+            {
+                opEnt.SetDatabaseDefaults(db);
+                opEnt.Layer = lyr;
+                ms.AppendEntity(opEnt);
+                tr.AddNewlyCreatedDBObject(opEnt, true);
+                appended = true;
+
+                IntPtr pOp = opEnt.UnmanagedObject;
+                IntPtr pData = IntPtr.Add(pOp, TianzhengNativeResolver.OffOpeningData);
+
+                double w = width > 10.0 ? width : (isWindow ? 1500.0 : 900.0);
+                double h = height > 10.0 ? height : (isWindow ? 1800.0 : 2100.0);
+                double s = sill >= 0.0 ? sill : (isWindow ? 900.0 : 0.0);
+                double th = thickness > 10.0 ? thickness : 240.0;
+                double locZ = (Math.Abs(z) < 0.01 && s > 0.01) ? s : z;
+                // TOpeningData::SetSill writes directly into absolute Location.Z; preserve caller's multi-story Z when z != 0!
+                double effectiveSill = Math.Abs(z) > 0.01 ? locZ : s;
+
+                Fn<Del_IntThisDouble>(TianzhengNativeResolver.SYM_OpeningData_SetSill)(pData, effectiveSill);
+
+                IntPtr ptBuf = AllocZeroed(32);
+                try
+                {
+                    WritePoint3(ptBuf, x, y, locZ);
+                    Fn<Del_VoidThisPtr>(TianzhengNativeResolver.SYM_OpeningData_SetLocation)(pData, ptBuf);
+                }
+                finally { Marshal.FreeHGlobal(ptBuf); }
+
+                Fn<Del_VoidThisDouble>(TianzhengNativeResolver.SYM_OpeningData_SetRotation)(pData, rotationDeg * Math.PI / 180.0);
+                Fn<Del_IntThisDouble>(TianzhengNativeResolver.SYM_OpeningData_SetWidth)(pData, w);
+                Fn<Del_IntThisDouble>(TianzhengNativeResolver.SYM_OpeningData_SetHeight)(pData, h);
+                Fn<Del_IntThisDouble>(TianzhengNativeResolver.SYM_OpeningData_SetThickness)(pData, th);
+
+                if (!string.IsNullOrWhiteSpace(label))
+                {
+                    Fn<Del_IntThisWStr>(TianzhengNativeResolver.SYM_OpeningData_SetLabel)(pData, label.Trim());
+                }
+
+                Del_VoidThisPtr fnSetTs, fnSetFrame, fnSetGlass;
+                if (TianzhengNativeResolver.TryResolve<Del_VoidThisPtr>(TianzhengNativeResolver.SYM_Opening_SetTextStyle, out fnSetTs) && !textStyleId.IsNull)
+                    try { fnSetTs(pOp, textStyleId.OldIdPtr); } catch { }
+                Del_VoidThisDoubleInt fnSetTh;
+                if (TianzhengNativeResolver.TryResolve<Del_VoidThisDoubleInt>(TianzhengNativeResolver.SYM_Opening_SetTextHeight, out fnSetTh))
+                    try { fnSetTh(pOp, 3.0, 1); } catch { }
+                Del_VoidThisBool fnSetVis;
+                if (TianzhengNativeResolver.TryResolve<Del_VoidThisBool>(TianzhengNativeResolver.SYM_Opening_SetLabelVisible, out fnSetVis))
+                    try { fnSetVis(pOp, !string.IsNullOrWhiteSpace(label)); } catch { }
+                if (TianzhengNativeResolver.TryResolve<Del_VoidThisPtr>(TianzhengNativeResolver.SYM_Opening_SetLayerFrame3d, out fnSetFrame) && !barLayerId.IsNull)
+                    try { fnSetFrame(pOp, barLayerId.OldIdPtr); } catch { }
+                if (TianzhengNativeResolver.TryResolve<Del_VoidThisPtr>(TianzhengNativeResolver.SYM_Opening_SetLayerGlass3d, out fnSetGlass) && !glassLayerId.IsNull)
+                    try { fnSetGlass(pOp, glassLayerId.OldIdPtr); } catch { }
+
+                ConfigureOpeningNative(opEnt, parsedKind, quadrant, isHole || clearStyle2d, isHole || clearStyle3d, resolvedSubKind);
+
+                // Re-assert requested/semantic layer AFTER SetKind(), because Tianzheng's TDbOpening::SetKind()
+                // resets the entity layer to the shared "WINDOW" layer whenever layer "WINDOW" already exists.
+                try { opEnt.Layer = lyr; } catch { }
+
+                if (!isHole)
+                {
+                    ObjectId s2Id, s3Id;
+                    if (EnsureNativeOpeningStyleBlocks(db, tr, styleProfile, out s2Id, out s3Id))
+                    {
+                        AssignOpeningStyleIds(
+                            opEnt,
+                            clearStyle2d ? ObjectId.Null : s2Id,
+                            clearStyle3d ? ObjectId.Null : s3Id);
+                    }
+                }
+
+                // Compute native Tianzheng default label position so opening tags sit beside each opening (not at 0,0)
+                ResetOpeningLabelPosNative(opEnt);
+
+                try { opEnt.RecordGraphicsModified(true); } catch { }
+                return opEnt;
+            }
+            catch
+            {
+                if (!appended && opEnt != null && !opEnt.IsDisposed) { try { opEnt.Dispose(); } catch { } }
+                throw;
+            }
+        }
+
+        public static Entity CreateRectStairNative(
+            Database db,
+            BlockTableRecord ms,
+            Transaction tr,
+            double x,
+            double y,
+            double elevation,
+            double rotationDeg,
+            double stairHeight,
+            int stepNum,
+            int stepNum1,
+            int stepNum2,
+            double flightWidth,
+            double flightWidth2,
+            double wellWidth,
+            double treadWidth,
+            double landingDepth,
+            double floorSlab1,
+            double floorSlab2,
+            double slabThick,
+            double railHeight,
+            bool showSlab,
+            int startSide,
+            int viewCtrl,
+            bool isRamp,
+            string textUp,
+            string textDown,
+            string layer)
+        {
+            string lyr = string.IsNullOrWhiteSpace(layer) ? "STAIR" : layer;
+            EnsureLayerId(db, tr, lyr, 2);
+            ObjectId step3dId = EnsureLayerId(db, tr, "3T_STAIR", 32);
+            ObjectId rail3dId = EnsureLayerId(db, tr, "3T_RAIL", 3);
+            ObjectId hand3dId = EnsureLayerId(db, tr, "3T_HAND", 34);
+            ObjectId textStyleId = EnsureFangSongTextStyle(db, tr);
+
+            Entity stEnt = TianzhengNativeResolver.CreateNativeEntity("TDbRectStair");
+            bool appended = false;
+            try
+            {
+                stEnt.SetDatabaseDefaults(db);
+                stEnt.Layer = lyr;
+                ms.AppendEntity(stEnt);
+                tr.AddNewlyCreatedDBObject(stEnt, true);
+                appended = true;
+
+                IntPtr pSt = stEnt.UnmanagedObject;
+
+                int totalSteps = stepNum >= 4 ? stepNum : 20;
+                int n1 = stepNum1 > 0 ? stepNum1 : Math.Max(2, totalSteps / 2);
+                int n2 = stepNum2 > 0 ? stepNum2 : Math.Max(2, totalSteps - n1);
+                double h = stairHeight > 100.0 ? stairHeight : 3600.0;
+                double stepH = h / (n1 + n2);
+                double tw = treadWidth > 50.0 ? treadWidth : 280.0;
+                double fw1 = flightWidth > 200.0 ? flightWidth : 1200.0;
+                double fw2 = flightWidth2 > 200.0 ? flightWidth2 : fw1;
+                double ww = wellWidth >= 0.0 ? wellWidth : 150.0;
+                // NOTE: In Tianzheng TDbRectStair, SpaceWidth ([0x1a0], default 3000mm) is the TOTAL stairwell
+                // opening width (flightWidth1 + wellWidth + flightWidth2), NOT the inner stairwell gap!
+                double totalSpaceW = fw1 + ww + fw2;
+                double turnLand = landingDepth > 200.0 ? landingDepth : Math.Max(1200.0, Math.Max(fw1, fw2));
+                double fs1 = floorSlab1 >= 0.0 ? floorSlab1 : 0.0;
+                double fs2 = floorSlab2 >= 0.0 ? floorSlab2 : 0.0;
+                double st = slabThick > 30.0 ? slabThick : 120.0;
+                double rh = railHeight > 100.0 ? railHeight : 950.0;
+
+                IntPtr ptBuf = AllocZeroed(32);
+                try
+                {
+                    WritePoint3(ptBuf, x, y, elevation);
+                    Fn<Del_VoidThisPtr>(TianzhengNativeResolver.SYM_RectStair_SetLocation)(pSt, ptBuf);
+                }
+                finally { Marshal.FreeHGlobal(ptBuf); }
+
+                Fn<Del_VoidThisDouble>(TianzhengNativeResolver.SYM_RectStair_SetRotation)(pSt, rotationDeg * Math.PI / 180.0);
+                Fn<Del_VoidThisDouble>(TianzhengNativeResolver.SYM_RectStair_SetElevation)(pSt, elevation);
+                Fn<Del_VoidThisByte>(TianzhengNativeResolver.SYM_RectStair_SetStepNum1)(pSt, (byte)Math.Min(255, n1));
+                Fn<Del_VoidThisByte>(TianzhengNativeResolver.SYM_RectStair_SetStepNum2)(pSt, (byte)Math.Min(255, n2));
+                Fn<Del_VoidThisDouble>(TianzhengNativeResolver.SYM_RectStair_SetStepHeight)(pSt, stepH);
+                Fn<Del_VoidThisDouble>(TianzhengNativeResolver.SYM_RectStair_SetStepWidth)(pSt, tw);
+                Fn<Del_VoidThisDouble>(TianzhengNativeResolver.SYM_RectStair_SetStairWidth)(pSt, fw1);
+                Fn<Del_VoidThisDouble>(TianzhengNativeResolver.SYM_RectStair_SetStairWidth2)(pSt, fw2);
+                Fn<Del_VoidThisDouble>(TianzhengNativeResolver.SYM_RectStair_SetSpaceWidth)(pSt, totalSpaceW);
+
+                // Intermediate turning landing depth ([0x170]) + optional floor-end landing extensions ([0x248]/[0x240])
+                Del_VoidThisDouble fnSlabSize;
+                if (TianzhengNativeResolver.TryResolve<Del_VoidThisDouble>(TianzhengNativeResolver.SYM_RectStair_SetSlabSize, out fnSlabSize))
+                    try { fnSlabSize(pSt, turnLand); } catch { }
+                Fn<Del_VoidThisDouble>(TianzhengNativeResolver.SYM_RectStair_SetSlabSize1)(pSt, fs1);
+                Fn<Del_VoidThisDouble>(TianzhengNativeResolver.SYM_RectStair_SetSlabSize2)(pSt, fs2);
+                Fn<Del_VoidThisDouble>(TianzhengNativeResolver.SYM_RectStair_SetSlabThick)(pSt, st);
+                Fn<Del_VoidThisInt>(TianzhengNativeResolver.SYM_RectStair_SetShowSlab)(pSt, showSlab ? 1 : 0);
+                Fn<Del_VoidThisInt>(TianzhengNativeResolver.SYM_RectStair_SetAutoRail)(pSt, 1);
+                Fn<Del_VoidThisDouble>(TianzhengNativeResolver.SYM_RectStair_SetRailHeight)(pSt, rh);
+                Fn<Del_VoidThisInt>(TianzhengNativeResolver.SYM_RectStair_SetArrow)(pSt, 1);
+                // NOTE: In Tianzheng TDbStair/TDbRectStair, Ascent=1 means smooth RAMP (坡道 / DrawAscent3d),
+                // while Ascent=0 means real 3D stepped staircase (楼梯)!
+                Fn<Del_VoidThisInt>(TianzhengNativeResolver.SYM_RectStair_SetAscent)(pSt, isRamp ? 1 : 0);
+                Fn<Del_VoidThisInt>(TianzhengNativeResolver.SYM_RectStair_SetStartSide)(pSt, startSide);
+                Fn<Del_VoidThisByte>(TianzhengNativeResolver.SYM_RectStair_SetViewCtrl)(pSt, (byte)(viewCtrl & 0xFF));
+
+                Del_VoidThisInt fnSlant;
+                if (TianzhengNativeResolver.TryResolve<Del_VoidThisInt>(TianzhengNativeResolver.SYM_RectStair_SetSlant, out fnSlant))
+                    try { fnSlant(pSt, 1); } catch { }
+
+                // Recompute 2D section break-line cut height & position AFTER setting StepNum1 & StepHeight
+                Del_VoidThisDouble fnSectElev;
+                if (TianzhengNativeResolver.TryResolve<Del_VoidThisDouble>(TianzhengNativeResolver.SYM_RectStair_SetSectElev, out fnSectElev))
+                    try { fnSectElev(pSt, n1 * stepH * 0.5); } catch { }
+                Del_VoidThis fnDefSect;
+                if (TianzhengNativeResolver.TryResolve<Del_VoidThis>(TianzhengNativeResolver.SYM_RectStair_SetDefaultSectPos, out fnDefSect))
+                    try { fnDefSect(pSt); } catch { }
+
+                Del_VoidThisWStr fnUp, fnDn;
+                if (TianzhengNativeResolver.TryResolve<Del_VoidThisWStr>(TianzhengNativeResolver.SYM_RectStair_SetTextUp, out fnUp))
+                    try { fnUp(pSt, string.IsNullOrEmpty(textUp) ? "上" : textUp); } catch { }
+                if (TianzhengNativeResolver.TryResolve<Del_VoidThisWStr>(TianzhengNativeResolver.SYM_RectStair_SetTextDown, out fnDn))
+                    try { fnDn(pSt, string.IsNullOrEmpty(textDown) ? "下" : textDown); } catch { }
+                // NOTE: SetTextHeight takes PAPER-SPACE mm (3.0 -> 300mm at 1:100), NOT model-space mm!
+                Del_VoidThisDouble fnTh;
+                if (TianzhengNativeResolver.TryResolve<Del_VoidThisDouble>(TianzhengNativeResolver.SYM_RectStair_SetTextHeight, out fnTh))
+                    try { fnTh(pSt, 3.0); } catch { }
+                Del_VoidThisPtr fnTs, fnLs, fnLr, fnLh;
+                if (TianzhengNativeResolver.TryResolve<Del_VoidThisPtr>(TianzhengNativeResolver.SYM_RectStair_SetTextStyle, out fnTs) && !textStyleId.IsNull)
+                    try { fnTs(pSt, textStyleId.OldIdPtr); } catch { }
+                if (TianzhengNativeResolver.TryResolve<Del_VoidThisPtr>(TianzhengNativeResolver.SYM_RectStair_SetLayerStep3d, out fnLs) && !step3dId.IsNull)
+                    try { fnLs(pSt, step3dId.OldIdPtr); } catch { }
+                if (TianzhengNativeResolver.TryResolve<Del_VoidThisPtr>(TianzhengNativeResolver.SYM_RectStair_SetLayerRail3d, out fnLr) && !rail3dId.IsNull)
+                    try { fnLr(pSt, rail3dId.OldIdPtr); } catch { }
+                if (TianzhengNativeResolver.TryResolve<Del_VoidThisPtr>(TianzhengNativeResolver.SYM_RectStair_SetLayerHand3d, out fnLh) && !hand3dId.IsNull)
+                    try { fnLh(pSt, hand3dId.OldIdPtr); } catch { }
+
+                try { stEnt.RecordGraphicsModified(true); } catch { }
+                return stEnt;
+            }
+            catch
+            {
+                if (!appended && stEnt != null && !stEnt.IsDisposed) { try { stEnt.Dispose(); } catch { } }
+                throw;
+            }
+        }
+
+        // =========================================================================
+        // 6. SPECIALTY NATIVE ENTITIES (v0.9.0):
+        //    TDbArcStair (Curved Stair), TDbCurtainWall (Glass Curtain Wall),
+        //    TDbDimension2 (Continuous Architectural Dimension)
+        // =========================================================================
+
+        public static Entity CreateArcStairNative(
+            Database db,
+            BlockTableRecord ms,
+            Transaction tr,
+            double cx,
+            double cy,
+            double elevation,
+            double radiusIn,
+            double radiusOut,
+            double startAngleDeg,
+            double sweepAngleDeg,
+            int stepNum,
+            double stairHeight,
+            double slabThick,
+            int ascent,
+            string layer)
+        {
+            if (radiusIn <= 50.0 || radiusOut <= radiusIn + 100.0)
+                throw new ArgumentException("TDbArcStair requires radius_in > 50 and radius_out > radius_in + 100.");
+            if (Math.Abs(sweepAngleDeg) < 5.0)
+                throw new ArgumentException("TDbArcStair requires |sweep_angle| >= 5 degrees.");
+
+            string lyr = string.IsNullOrWhiteSpace(layer) ? "STAIR" : layer;
+            EnsureLayerId(db, tr, lyr, 2);
+            ObjectId step3dId = EnsureLayerId(db, tr, "3T_STAIR", 32);
+
+            Entity ent = TianzhengNativeResolver.CreateNativeEntity("TDbArcStair");
+            bool appended = false;
+            try
+            {
+                ent.SetDatabaseDefaults(db);
+                ent.Layer = lyr;
+                ms.AppendEntity(ent);
+                tr.AddNewlyCreatedDBObject(ent, true);
+                appended = true;
+
+                IntPtr pSt = ent.UnmanagedObject;
+                int nSteps = stepNum >= 3 ? stepNum : 20;
+                double h = stairHeight > 100.0 ? stairHeight : 3600.0;
+                double stepH = h / nSteps;
+                double st = slabThick > 30.0 ? slabThick : 120.0;
+
+                IntPtr ptBuf = AllocZeroed(32);
+                try
+                {
+                    WritePoint3(ptBuf, cx, cy, elevation);
+                    Fn<Del_VoidThisPtr>(TianzhengNativeResolver.SYM_ArcStair_SetCenter)(pSt, ptBuf);
+                }
+                finally { Marshal.FreeHGlobal(ptBuf); }
+
+                Fn<Del_VoidThisDouble>(TianzhengNativeResolver.SYM_ArcStair_SetElevation)(pSt, elevation);
+                Fn<Del_VoidThisDouble>(TianzhengNativeResolver.SYM_ArcStair_SetRadiusIn)(pSt, radiusIn);
+                Fn<Del_VoidThisDouble>(TianzhengNativeResolver.SYM_ArcStair_SetRadiusOut)(pSt, radiusOut);
+                Fn<Del_VoidThisDouble>(TianzhengNativeResolver.SYM_ArcStair_SetStartAngle)(pSt, startAngleDeg * Math.PI / 180.0);
+                Fn<Del_VoidThisDouble>(TianzhengNativeResolver.SYM_ArcStair_SetSweepAngle)(pSt, sweepAngleDeg * Math.PI / 180.0);
+
+                Fn<Del_VoidThisInt>(TianzhengNativeResolver.SYM_Stair_SetStepNum)(pSt, nSteps);
+                Fn<Del_VoidThisDouble>(TianzhengNativeResolver.SYM_Stair_SetStepHeight)(pSt, stepH);
+                Fn<Del_VoidThisDouble>(TianzhengNativeResolver.SYM_Stair_SetSlabThick)(pSt, st);
+                Fn<Del_VoidThisInt>(TianzhengNativeResolver.SYM_Stair_SetHas3D)(pSt, 1);
+                Fn<Del_VoidThisInt>(TianzhengNativeResolver.SYM_Stair_SetArrow)(pSt, 1);
+                Fn<Del_VoidThisInt>(TianzhengNativeResolver.SYM_Stair_SetAscent)(pSt, ascent);
+
+                Del_VoidThisInt fnSlant;
+                if (TianzhengNativeResolver.TryResolve<Del_VoidThisInt>(TianzhengNativeResolver.SYM_Stair_SetSlant, out fnSlant))
+                    try { fnSlant(pSt, 1); } catch { }
+                Del_VoidThisPtr fnStepLyr;
+                if (TianzhengNativeResolver.TryResolve<Del_VoidThisPtr>(TianzhengNativeResolver.SYM_Stair_SetLayerStep3d, out fnStepLyr) && !step3dId.IsNull)
+                    try { fnStepLyr(pSt, step3dId.OldIdPtr); } catch { }
+
+                try { ent.RecordGraphicsModified(true); } catch { }
+                return ent;
+            }
+            catch
+            {
+                if (!appended && ent != null && !ent.IsDisposed) { try { ent.Dispose(); } catch { } }
+                throw;
+            }
+        }
+
+        public static Entity CreateCurtainWallNative(
+            Database db,
+            BlockTableRecord ms,
+            Transaction tr,
+            Curve baseCurve,
+            double curveLength,
+            double height,
+            double thickness,
+            double elevation,
+            int colNum,
+            int rowNum,
+            double colU,
+            double colV,
+            double rowU,
+            double rowV,
+            string layer)
+        {
+            if (baseCurve == null) throw new ArgumentNullException("baseCurve");
+            string lyr = string.IsNullOrWhiteSpace(layer) ? "CURTAIN" : layer;
+            EnsureLayerId(db, tr, lyr, 4);
+            ObjectId barLayerId = EnsureLayerId(db, tr, "3T_BAR", 7);
+            ObjectId glassLayerId = EnsureLayerId(db, tr, "3T_GLASS", 4);
+
+            Entity cwEnt = TianzhengNativeResolver.CreateNativeEntity("TDbCurtainWall");
+            bool appended = false;
+            try
+            {
+                cwEnt.SetDatabaseDefaults(db);
+                cwEnt.Layer = lyr;
+
+                IntPtr pCw = cwEnt.UnmanagedObject;
+                if (pCw == IntPtr.Zero)
+                    throw new InvalidOperationException("TDbCurtainWall UnmanagedObject is null.");
+
+                int esCurve = Fn<Del_IntThisPtr>(TianzhengNativeResolver.SYM_Wall_SetBaseCurve)(pCw, baseCurve.UnmanagedObject);
+                if (esCurve != 0)
+                    throw new InvalidOperationException("TDbCurtainWall::SetBaseCurve failed with ErrorStatus=" + esCurve);
+
+                double h = height > 100.0 ? height : 3600.0;
+                double th = thickness > 20.0 ? thickness : 150.0;
+                double half = th * 0.5;
+
+                Fn<Del_IntThisDouble2>(TianzhengNativeResolver.SYM_Wall_SetStruWidth)(pCw, half, half);
+                IntPtr pWallData = IntPtr.Add(pCw, TianzhengNativeResolver.OffWallData);
+                Fn<Del_IntThisDouble>(TianzhengNativeResolver.SYM_WallData_SetHeight)(pWallData, h);
+
+                ms.AppendEntity(cwEnt);
+                tr.AddNewlyCreatedDBObject(cwEnt, true);
+                appended = true;
+
+                int cols = colNum > 0 ? colNum : Math.Max(2, (int)Math.Round(curveLength / 1200.0));
+                int rows = rowNum > 0 ? rowNum : Math.Max(2, (int)Math.Round(h / 1200.0));
+
+                Fn<Del_VoidThisInt>(TianzhengNativeResolver.SYM_Curtain_SetColAverage)(pCw, 1);
+                Fn<Del_VoidThisByte>(TianzhengNativeResolver.SYM_Curtain_SetColNum)(pCw, (byte)Math.Min(255, cols));
+                Fn<Del_VoidThisDouble>(TianzhengNativeResolver.SYM_Curtain_SetColU)(pCw, colU > 5.0 ? colU : 60.0);
+                Fn<Del_VoidThisDouble>(TianzhengNativeResolver.SYM_Curtain_SetColV)(pCw, colV > 5.0 ? colV : 120.0);
+
+                Fn<Del_VoidThisInt>(TianzhengNativeResolver.SYM_Curtain_SetRowAverage)(pCw, 1);
+                Fn<Del_VoidThisByte>(TianzhengNativeResolver.SYM_Curtain_SetRowNum)(pCw, (byte)Math.Min(255, rows));
+                Fn<Del_VoidThisDouble>(TianzhengNativeResolver.SYM_Curtain_SetRowU)(pCw, rowU > 5.0 ? rowU : 60.0);
+                Fn<Del_VoidThisDouble>(TianzhengNativeResolver.SYM_Curtain_SetRowV)(pCw, rowV > 5.0 ? rowV : 100.0);
+
+                Fn<Del_VoidThisInt>(TianzhengNativeResolver.SYM_Curtain_SetTopRow)(pCw, 1);
+                Fn<Del_VoidThisInt>(TianzhengNativeResolver.SYM_Curtain_SetBotRow)(pCw, 1);
+
+                Del_VoidThisPtr fnColLyr, fnRowLyr, fnGlassLyr;
+                if (TianzhengNativeResolver.TryResolve<Del_VoidThisPtr>(TianzhengNativeResolver.SYM_Curtain_SetLayerCol3d, out fnColLyr) && !barLayerId.IsNull)
+                    try { fnColLyr(pCw, barLayerId.OldIdPtr); } catch { }
+                if (TianzhengNativeResolver.TryResolve<Del_VoidThisPtr>(TianzhengNativeResolver.SYM_Curtain_SetLayerRow3d, out fnRowLyr) && !barLayerId.IsNull)
+                    try { fnRowLyr(pCw, barLayerId.OldIdPtr); } catch { }
+                if (TianzhengNativeResolver.TryResolve<Del_VoidThisPtr>(TianzhengNativeResolver.SYM_Curtain_SetLayerGlass3d, out fnGlassLyr) && !glassLayerId.IsNull)
+                    try { fnGlassLyr(pCw, glassLayerId.OldIdPtr); } catch { }
+
+                try
+                {
+                    object comObj = cwEnt.AcadObject;
+                    if (comObj != null)
+                    {
+                        Type ct = comObj.GetType();
+                        TryComSet(ct, comObj, "Height", h);
+                        if (Math.Abs(elevation) > 0.1) TryComSet(ct, comObj, "Elevation", elevation);
+                    }
+                }
+                catch { }
+
+                try { cwEnt.RecordGraphicsModified(true); } catch { }
+                return cwEnt;
+            }
+            catch
+            {
+                if (!appended && cwEnt != null && !cwEnt.IsDisposed) { try { cwEnt.Dispose(); } catch { } }
+                throw;
+            }
+        }
+
+        public static Entity CreateDimensionNative(
+            Database db,
+            BlockTableRecord ms,
+            Transaction tr,
+            IList<Point2d> points,
+            double offset,
+            Point2d? dimLinePoint,
+            double scale,
+            IList<string> textOverrides,
+            string layer)
+        {
+            if (points == null || points.Count < 2)
+                throw new ArgumentException("TDbDimension2 requires at least 2 points.");
+
+            string lyr = string.IsNullOrWhiteSpace(layer) ? "DIM" : layer;
+            EnsureLayerId(db, tr, lyr, 3);
+            double sc = scale > 0.01 ? scale : 100.0;
+            ObjectId dimStyleId = EnsureArchDimStyle(db, tr, sc);
+
+            Point2d p0 = points[0];
+            Point2d pEnd = points[points.Count - 1];
+            double dx = pEnd.X - p0.X, dy = pEnd.Y - p0.Y;
+            double totalLen = Math.Sqrt(dx * dx + dy * dy);
+            if (totalLen < 1e-3)
+                throw new ArgumentException("Dimension start and end points coincide.");
+
+            double ux = dx / totalLen, uy = dy / totalLen;
+            double nx = -uy, ny = ux;
+            double rotRad = Math.Atan2(uy, ux);
+
+            var projs = new List<double>(points.Count);
+            for (int i = 0; i < points.Count; i++)
+            {
+                double proj = (points[i].X - p0.X) * ux + (points[i].Y - p0.Y) * uy;
+                projs.Add(proj);
+            }
+
+            Entity dimEnt = TianzhengNativeResolver.CreateNativeEntity("TDbDimension2");
+            bool appended = false;
+            try
+            {
+                dimEnt.SetDatabaseDefaults(db);
+                dimEnt.Layer = lyr;
+                ms.AppendEntity(dimEnt);
+                tr.AddNewlyCreatedDBObject(dimEnt, true);
+                appended = true;
+
+                IntPtr pDim = dimEnt.UnmanagedObject;
+                Fn<Del_VoidThisPtr>(TianzhengNativeResolver.SYM_Dim2_SetStyleId)(pDim, dimStyleId.OldIdPtr);
+                Fn<Del_VoidThisDouble>(TianzhengNativeResolver.SYM_Dim2_SetScaleFactors)(pDim, sc);
+
+                IntPtr ptBuf = AllocZeroed(32);
+                try
+                {
+                    WritePoint3(ptBuf, p0.X, p0.Y, 0.0);
+                    Fn<Del_VoidThisPtr>(TianzhengNativeResolver.SYM_Dim2_SetLocation)(pDim, ptBuf);
+                }
+                finally { Marshal.FreeHGlobal(ptBuf); }
+
+                Fn<Del_VoidThisDouble>(TianzhengNativeResolver.SYM_Dim2_SetRotation)(pDim, rotRad);
+
+                var fnAppend = Fn<Del_VoidThisDoubleInt>(TianzhengNativeResolver.SYM_Dim2_AppendSegment);
+                int segCount = 0;
+                for (int i = 0; i < projs.Count - 1; i++)
+                {
+                    double segLen = projs[i + 1] - projs[i];
+                    if (Math.Abs(segLen) >= 0.5)
+                    {
+                        fnAppend(pDim, segLen, 0);
+                        segCount++;
+                    }
+                }
+                if (segCount == 0)
+                    throw new ArgumentException("No non-zero dimension segments found.");
+
+                // Set signed perpendicular distance to dimension line (+offset = left/above normal, -offset = right/below).
+                // NOTE: SetDimLinePos drops sign when initial dist==0; SetDist2DimLine(modelDist, 0) divides by drawing
+                // scale (100) to store paper-space mm into [this+0x170] AND sets RealDist2DimLine = signedDist (model mm)!
+                double signedDist = dimLinePoint.HasValue
+                    ? ((dimLinePoint.Value.X - p0.X) * nx + (dimLinePoint.Value.Y - p0.Y) * ny)
+                    : offset;
+                Del_VoidThisDoubleInt fnSetDist;
+                Del_VoidThisDouble fnSetRealDist;
+                if (TianzhengNativeResolver.TryResolve<Del_VoidThisDoubleInt>(TianzhengNativeResolver.SYM_Dim2_SetDist2DimLine, out fnSetDist))
+                {
+                    fnSetDist(pDim, signedDist, 0);
+                }
+                else if (TianzhengNativeResolver.TryResolve<Del_VoidThisDouble>(TianzhengNativeResolver.SYM_Dim2_SetRealDist2DimLine, out fnSetRealDist))
+                {
+                    fnSetRealDist(pDim, signedDist);
+                }
+                else
+                {
+                    double dlx = dimLinePoint.HasValue ? dimLinePoint.Value.X : (p0.X + nx * offset);
+                    double dly = dimLinePoint.HasValue ? dimLinePoint.Value.Y : (p0.Y + ny * offset);
+                    IntPtr dlBuf = AllocZeroed(32);
+                    try
+                    {
+                        WritePoint3(dlBuf, dlx, dly, 0.0);
+                        Fn<Del_IntThisPtr>(TianzhengNativeResolver.SYM_Dim2_SetDimLinePos)(pDim, dlBuf);
+                    }
+                    finally { Marshal.FreeHGlobal(dlBuf); }
+                }
+
+                if (textOverrides != null && textOverrides.Count > 0)
+                {
+                    Del_VoidThisIntWStr fnSetTxt;
+                    if (TianzhengNativeResolver.TryResolve<Del_VoidThisIntWStr>(TianzhengNativeResolver.SYM_Dim2_SetTextContent, out fnSetTxt))
+                    {
+                        for (int i = 0; i < Math.Min(segCount, textOverrides.Count); i++)
+                        {
+                            if (!string.IsNullOrEmpty(textOverrides[i]))
+                                try { fnSetTxt(pDim, i, textOverrides[i]); } catch { }
+                        }
+                    }
+                }
+
+                try { dimEnt.RecordGraphicsModified(true); } catch { }
+                return dimEnt;
+            }
+            catch
+            {
+                if (!appended && dimEnt != null && !dimEnt.IsDisposed) { try { dimEnt.Dispose(); } catch { } }
+                throw;
+            }
+        }
+
+        // ---- MCP Tool Entrypoints (work on BOTH Side-DB session_id AND active document!) ----
+
+        public static Dictionary<string, object> CreateArcStair(Dictionary<string, object> args)
+        {
+            string sessionId = JsonHelper.GetString(args, "session_id", "");
+            double cx = JsonHelper.GetDouble(args, "cx", JsonHelper.GetDouble(args, "x", 0.0));
+            double cy = JsonHelper.GetDouble(args, "cy", JsonHelper.GetDouble(args, "y", 0.0));
+            double elev = JsonHelper.GetDouble(args, "elevation", JsonHelper.GetDouble(args, "z", 0.0));
+            double rIn = JsonHelper.GetDouble(args, "radius_in", 1200.0);
+            double rOut = JsonHelper.GetDouble(args, "radius_out", 2600.0);
+            double startDeg = JsonHelper.GetDouble(args, "start_angle", 0.0);
+            double sweepDeg = JsonHelper.GetDouble(args, "sweep_angle", 180.0);
+            int stepNum = JsonHelper.GetInt(args, "step_num", 20);
+            double stairH = JsonHelper.GetDouble(args, "stair_height", 3600.0);
+            double slabThick = JsonHelper.GetDouble(args, "slab_thick", 120.0);
+            int ascent = JsonHelper.GetInt(args, "ascent", 0);
+            string layer = JsonHelper.GetString(args, "layer", "STAIR");
+
+            return (Dictionary<string, object>)CadDispatcher.InvokeOnIdle(() =>
+            {
+                Database prevDb = HostApplicationServices.WorkingDatabase;
+                Document doc = null;
+                DocumentLock docLock = null;
+                Database db;
+                if (!string.IsNullOrWhiteSpace(sessionId))
+                {
+                    db = SideDbEngine.GetSessionDatabase(sessionId);
+                    HostApplicationServices.WorkingDatabase = db;
+                }
+                else
+                {
+                    doc = Application.DocumentManager.MdiActiveDocument;
+                    if (doc == null) throw new InvalidOperationException("No active AutoCAD document.");
+                    docLock = doc.LockDocument();
+                    db = doc.Database;
+                }
+
+                string handle = "", cls = "";
+                Dictionary<string, object> bbox = null;
+                try
+                {
+                    using (Transaction tr = db.TransactionManager.StartTransaction())
+                    {
+                        BlockTable bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
+                        BlockTableRecord ms = (BlockTableRecord)tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForWrite);
+                        Entity ent = CreateArcStairNative(db, ms, tr, cx, cy, elev, rIn, rOut, startDeg, sweepDeg, stepNum, stairH, slabThick, ascent, layer);
+                        handle = ent.Handle.ToString();
+                        cls = ent.GetRXClass().Name;
+                        bbox = TryBBox(ent);
+                        tr.Commit();
+                    }
+                    if (doc != null) { try { doc.Editor.Regen(); } catch { } }
+                }
+                finally
+                {
+                    if (docLock != null) docLock.Dispose();
+                    if (!string.IsNullOrWhiteSpace(sessionId) && prevDb != null && !prevDb.IsDisposed)
+                        HostApplicationServices.WorkingDatabase = prevDb;
+                }
+
+                return new Dictionary<string, object>
+                {
+                    { "ok", !string.IsNullOrEmpty(handle) },
+                    { "method", "native_direct_rxclass" },
+                    { "handle", handle },
+                    { "class", cls },
+                    { "step_num", stepNum },
+                    { "stair_height", stairH },
+                    { "radius_in", rIn },
+                    { "radius_out", rOut },
+                    { "sweep_angle", sweepDeg },
+                    { "bbox", bbox }
+                };
+            }, 30000);
+        }
+
+        public static Dictionary<string, object> CreateCurtainWalls(Dictionary<string, object> args)
+        {
+            string sessionId = JsonHelper.GetString(args, "session_id", "");
+            var wallList = JsonHelper.GetList(args, "walls");
+            if (wallList.Count == 0 && (args.ContainsKey("x1") || args.ContainsKey("radius")))
+                wallList = new List<object> { args };
+            if (wallList.Count == 0)
+                throw new ArgumentException("walls array (or x1,y1,x2,y2 / cx,cy,radius,start_angle,end_angle) is required.");
+
+            double defHeight = JsonHelper.GetDouble(args, "height", 3600.0);
+            double defThick = JsonHelper.GetDouble(args, "thickness", 150.0);
+            double defElev = JsonHelper.GetDouble(args, "elevation", 0.0);
+            int defCols = JsonHelper.GetInt(args, "col_num", 0);
+            int defRows = JsonHelper.GetInt(args, "row_num", 0);
+            double defColU = JsonHelper.GetDouble(args, "col_u", 60.0);
+            double defColV = JsonHelper.GetDouble(args, "col_v", 120.0);
+            double defRowU = JsonHelper.GetDouble(args, "row_u", 60.0);
+            double defRowV = JsonHelper.GetDouble(args, "row_v", 100.0);
+            string defLayer = JsonHelper.GetString(args, "layer", "CURTAIN");
+
+            return (Dictionary<string, object>)CadDispatcher.InvokeOnIdle(() =>
+            {
+                Database prevDb = HostApplicationServices.WorkingDatabase;
+                Document doc = null;
+                DocumentLock docLock = null;
+                Database db;
+                if (!string.IsNullOrWhiteSpace(sessionId))
+                {
+                    db = SideDbEngine.GetSessionDatabase(sessionId);
+                    HostApplicationServices.WorkingDatabase = db;
+                }
+                else
+                {
+                    doc = Application.DocumentManager.MdiActiveDocument;
+                    if (doc == null) throw new InvalidOperationException("No active AutoCAD document.");
+                    docLock = doc.LockDocument();
+                    db = doc.Database;
+                }
+
+                var created = new List<Dictionary<string, object>>();
+                var notes = new List<string>();
+                try
+                {
+                    using (Transaction tr = db.TransactionManager.StartTransaction())
+                    {
+                        BlockTable bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
+                        BlockTableRecord ms = (BlockTableRecord)tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForWrite);
+                        var createdEnts = new List<Entity>();
+
+                        foreach (object item in wallList)
+                        {
+                            var d = item as Dictionary<string, object>;
+                            if (d == null) continue;
+                            double h = JsonHelper.GetDouble(d, "height", defHeight);
+                            double th = JsonHelper.GetDouble(d, "thickness", defThick);
+                            double elev = JsonHelper.GetDouble(d, "elevation", defElev);
+                            int cn = JsonHelper.GetInt(d, "col_num", defCols);
+                            int rn = JsonHelper.GetInt(d, "row_num", defRows);
+                            double cu = JsonHelper.GetDouble(d, "col_u", defColU);
+                            double cv = JsonHelper.GetDouble(d, "col_v", defColV);
+                            double ru = JsonHelper.GetDouble(d, "row_u", defRowU);
+                            double rv = JsonHelper.GetDouble(d, "row_v", defRowV);
+                            string lyr = JsonHelper.GetString(d, "layer", defLayer);
+
+                            try
+                            {
+                                Curve baseCurve;
+                                double len;
+                                if (d.ContainsKey("radius"))
+                                {
+                                    double cx = JsonHelper.GetDouble(d, "cx", 0);
+                                    double cy = JsonHelper.GetDouble(d, "cy", 0);
+                                    double rad = JsonHelper.GetDouble(d, "radius", 3000);
+                                    double a0 = JsonHelper.GetDouble(d, "start_angle", 0) * Math.PI / 180.0;
+                                    double a1 = JsonHelper.GetDouble(d, "end_angle", 90) * Math.PI / 180.0;
+                                    baseCurve = new Arc(new Point3d(cx, cy, elev), rad, a0, a1);
+                                    double sweep = a1 - a0;
+                                    if (sweep <= 0) sweep += 2.0 * Math.PI;
+                                    len = rad * sweep;
+                                }
+                                else
+                                {
+                                    double x1 = JsonHelper.GetDouble(d, "x1", 0);
+                                    double y1 = JsonHelper.GetDouble(d, "y1", 0);
+                                    double x2 = JsonHelper.GetDouble(d, "x2", 0);
+                                    double y2 = JsonHelper.GetDouble(d, "y2", 0);
+                                    len = Math.Sqrt((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1));
+                                    if (len < 10.0) continue;
+                                    baseCurve = new Line(new Point3d(x1, y1, elev), new Point3d(x2, y2, elev));
+                                }
+
+                                using (baseCurve)
+                                {
+                                    Entity ent = CreateCurtainWallNative(db, ms, tr, baseCurve, len, h, th, elev, cn, rn, cu, cv, ru, rv, lyr);
+                                    createdEnts.Add(ent);
+                                    created.Add(new Dictionary<string, object>
+                                    {
+                                        { "handle", ent.Handle.ToString() },
+                                        { "class", ent.GetRXClass().Name },
+                                        { "length", Math.Round(len, 1) },
+                                        { "height", h },
+                                        { "bbox", TryBBox(ent) }
+                                    });
+                                }
+                            }
+                            catch (System.Exception ex)
+                            {
+                                if (notes.Count < 8) notes.Add(ex.Message);
+                            }
+                        }
+
+                        if (createdEnts.Count > 1) CleanupWallsNative(createdEnts);
+                        tr.Commit();
+                    }
+                    if (doc != null) { try { doc.Editor.Regen(); } catch { } }
+                }
+                finally
+                {
+                    if (docLock != null) docLock.Dispose();
+                    if (!string.IsNullOrWhiteSpace(sessionId) && prevDb != null && !prevDb.IsDisposed)
+                        HostApplicationServices.WorkingDatabase = prevDb;
+                }
+
+                return new Dictionary<string, object>
+                {
+                    { "ok", created.Count > 0 },
+                    { "method", "native_direct_rxclass" },
+                    { "created_count", created.Count },
+                    { "created", created },
+                    { "notes", notes }
+                };
+            }, 30000);
+        }
+
+        public static Dictionary<string, object> CreateDimensions(Dictionary<string, object> args)
+        {
+            string sessionId = JsonHelper.GetString(args, "session_id", "");
+            var dimList = JsonHelper.GetList(args, "dimensions");
+            if (dimList.Count == 0 && (args.ContainsKey("points") || args.ContainsKey("x1")))
+                dimList = new List<object> { args };
+            if (dimList.Count == 0)
+                throw new ArgumentException("dimensions array (or points / x1,y1,x2,y2) is required.");
+
+            double defScale = JsonHelper.GetDouble(args, "scale", 100.0);
+            double defOffset = JsonHelper.GetDouble(args, "offset", -800.0);
+            string defLayer = JsonHelper.GetString(args, "layer", "DIM");
+
+            return (Dictionary<string, object>)CadDispatcher.InvokeOnIdle(() =>
+            {
+                Database prevDb = HostApplicationServices.WorkingDatabase;
+                Document doc = null;
+                DocumentLock docLock = null;
+                Database db;
+                if (!string.IsNullOrWhiteSpace(sessionId))
+                {
+                    db = SideDbEngine.GetSessionDatabase(sessionId);
+                    HostApplicationServices.WorkingDatabase = db;
+                }
+                else
+                {
+                    doc = Application.DocumentManager.MdiActiveDocument;
+                    if (doc == null) throw new InvalidOperationException("No active AutoCAD document.");
+                    docLock = doc.LockDocument();
+                    db = doc.Database;
+                }
+
+                var created = new List<Dictionary<string, object>>();
+                var notes = new List<string>();
+                try
+                {
+                    using (Transaction tr = db.TransactionManager.StartTransaction())
+                    {
+                        BlockTable bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
+                        BlockTableRecord ms = (BlockTableRecord)tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForWrite);
+
+                        foreach (object item in dimList)
+                        {
+                            var d = item as Dictionary<string, object>;
+                            if (d == null) continue;
+                            try
+                            {
+                                List<Point2d> pts;
+                                if (d.ContainsKey("points"))
+                                {
+                                    pts = ParsePoint2List(JsonHelper.GetList(d, "points"));
+                                }
+                                else
+                                {
+                                    pts = new List<Point2d>
+                                    {
+                                        new Point2d(JsonHelper.GetDouble(d, "x1", 0), JsonHelper.GetDouble(d, "y1", 0)),
+                                        new Point2d(JsonHelper.GetDouble(d, "x2", 0), JsonHelper.GetDouble(d, "y2", 0))
+                                    };
+                                }
+                                if (pts.Count < 2) continue;
+
+                                double off = JsonHelper.GetDouble(d, "offset", defOffset);
+                                double sc = JsonHelper.GetDouble(d, "scale", defScale);
+                                string lyr = JsonHelper.GetString(d, "layer", defLayer);
+
+                                Point2d? dlPt = null;
+                                if (d.ContainsKey("dim_line_point"))
+                                {
+                                    var dlList = ParsePoint2List(new List<object> { d["dim_line_point"] });
+                                    if (dlList.Count > 0) dlPt = dlList[0];
+                                }
+
+                                List<string> overrides = null;
+                                if (d.ContainsKey("texts"))
+                                {
+                                    var rawT = JsonHelper.GetList(d, "texts");
+                                    if (rawT.Count > 0)
+                                    {
+                                        overrides = new List<string>(rawT.Count);
+                                        foreach (object t in rawT) overrides.Add(t == null ? "" : Convert.ToString(t));
+                                    }
+                                }
+
+                                Entity ent = CreateDimensionNative(db, ms, tr, pts, off, dlPt, sc, overrides, lyr);
+                                created.Add(new Dictionary<string, object>
+                                {
+                                    { "handle", ent.Handle.ToString() },
+                                    { "class", ent.GetRXClass().Name },
+                                    { "segments", pts.Count - 1 },
+                                    { "bbox", TryBBox(ent) }
+                                });
+                            }
+                            catch (System.Exception ex)
+                            {
+                                if (notes.Count < 8) notes.Add(ex.Message);
+                            }
+                        }
+                        tr.Commit();
+                    }
+                    if (doc != null) { try { doc.Editor.Regen(); } catch { } }
+                }
+                finally
+                {
+                    if (docLock != null) docLock.Dispose();
+                    if (!string.IsNullOrWhiteSpace(sessionId) && prevDb != null && !prevDb.IsDisposed)
+                        HostApplicationServices.WorkingDatabase = prevDb;
+                }
+
+                return new Dictionary<string, object>
+                {
+                    { "ok", created.Count > 0 },
+                    { "method", "native_direct_rxclass" },
+                    { "created_count", created.Count },
+                    { "created", created },
+                    { "notes", notes }
+                };
+            }, 30000);
         }
     }
 }

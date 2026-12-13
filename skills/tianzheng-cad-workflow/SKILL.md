@@ -3,11 +3,11 @@ name: tianzheng-cad-workflow
 description: Use when generating, editing, troubleshooting, or plotting Tianzheng T20/T30 or AutoCAD architectural CAD drawings (2D floor plans, elevations, sections, 3D BIM models, or GB/T 50001 A3 monochrome vector PDFs), or when resolving unclosed wall corners, staircase floor mismatches, T20/T30 version incompatibilities, font tofu glyphs, or GUI-blocking CAD automation.
 ---
 
-# Tianzheng Universal Native Architectural CAD Workflow (v0.8.0)
+# Tianzheng Universal Native Architectural CAD Workflow (v0.9.0)
 
 ## Overview
 
-Author architectural CAD drawings with **Tianzheng T20 (`T20 V6–V10`) OR T30 + AutoCAD 2019–2025 (`R23`/`R24`/`R25`)** using ONE zero-RVA native plugin that **automatically saves universal `天正8 (T8) + AC1027 + PROXYGRAPHICS=1` DWGs** (via `TchGeLib::g_nSaveTArchVer = 8` in `<5ms`, zero dialogs). Every native object (`TDbWall`, `TDbOpening` with 2D+3D styles, `TDbColumn`, `TDbSlab`, `TDbSlopeRoof`, `TDbStair`) opens **100% natively with identical 2D+3D across Tianzheng T8 / T2014 / T20 V1–V10 / T30 AND pure AutoCAD** — zero manual「整图导出」or「旧图转换」needed!
+Author architectural CAD drawings with **Tianzheng T20 (`T20 V6–V10`) OR T30 + AutoCAD 2019–2025 (`R23`/`R24`/`R25`)** using ONE zero-RVA, **100% zero-prototype** native plugin that **automatically saves universal `天正8 (T8) + AC1027 + PROXYGRAPHICS=1` DWGs** (via `TchGeLib::g_nSaveTArchVer = 8` in `<5ms`, zero dialogs). All **9 native Tianzheng BIM classes** (`TDbWall`, `TDbCurtainWall` straight & curved, `TDbOpening` with 5 door/window profiles + auto wall-binding, `TDbColumn` rect/circle, `TDbRectStair`, `TDbArcStair`, `TDbSlab`, `TDbSlopeRoof`, `TDbDimension2`) are created directly via `RXClass.Create()` with **zero `unit_*.dwg` prototype dependency** and open **100% natively with identical 2D+3D across Tianzheng T8 / T2014 / T20 V1–V10 / T30 AND pure AutoCAD** — zero manual「整图导出」or「旧图转换」needed!
 
 Drive all floor plans, 3D solids, elevations, and sections from **one validated `BuildingIR`** (`engine/building_ir.py`) compiled either into live native Tianzheng T20 (`T20NativeCompiler` + `TZAIGENPROTO` prototype cloning) or into headless universal `AC1027` 2D+3D DWGs (`UniversalFallbackCompiler` + `accoreconsole.exe`), followed by room-level visual QA and GB/T 50001 A3 monochrome vector PDF plotting.
 
@@ -74,11 +74,12 @@ Full-sheet monochrome thumbnails hide flat 2D-only doors, missing 3D descending 
 | Extract native T20 prototype templates (once) | Type `TZAIGENPROTO` in T20 or call `client.extract_prototypes()` |
 | Check detected Tianzheng edition (`T20`/`T30`) & health | `TZAISTATUS` or `curl http://127.0.0.1:18924/health` |
 | Off-screen zero-UI universal T8 native save | `client.bg_save(sid, path, dwg_version="AC1027", tarch_version="t8")` (default `t8` = 天正8 native 2D+3D for T8/T20/T30 + `PROXYGRAPHICS=1`; pass `tarch_version="native"` for host version) |
-| Direct native walls (no `unit_wall.dwg`) | `client.bg_walls(sid, segs)` with no `template_wall_dwg` (`RXClass.Create` + `SetBaseCurve`) |
-| Make walls really cut door/window holes | `client.bind_openings(session_id=sid)` (auto-selects T30 `AddLinkOpeningId` or T20 `InsertIntoWall`, diagonal walls + multi-story Z filter) |
+| Direct native walls / curtain walls (0 prototypes) | `client.bg_walls(sid, segs)` / `client.bg_curtain_walls(sid, walls)` (straight & arc glass curtain walls) |
+| Direct native openings + auto wall binding | `client.bg_openings(sid, instances, auto_bind=True)` (supports `door_single`/`door_double`/`door_sliding`/`door_garage`/`window`/`hole`, multi-story Z safe!) |
+| Direct native columns / rect & arc stairs | `client.bg_columns(sid, ...)` / `client.bg_stairs(sid, ...)` / `client.bg_arc_stair(sid, cx, cy, ...)` |
+| Direct native continuous architectural dimensions | `client.bg_dimensions(sid, dims, scale=100)` / `client.bg_dim_chain(sid, pts, offset=-800)` (`TDbDimension2`) |
 | Native slab with stairwell holes / slope roof | `client.bg_slab(sid, pts, holes=[...])` / `client.bg_roof(sid, pts, slope_angle=30)` |
-| Persistent native column resize | `client.set_column_section(session_id=sid, width=400, depth=400)` or `diameter=500` (works on BOTH T20 V10 & T30) |
-| Check native resolver health (symbols + votes + T8 save) | `client.native_status()` -> `core_symbols_resolved == core_symbols_total`, `offsets_all_probed == True`, `save_tarch_ver_supported == True` |
+| Check native resolver health (26/26 symbols + T8 save) | `client.native_status()` -> `core_symbols_resolved == core_symbols_total`, `offsets_all_probed == True`, `save_tarch_ver_supported == True` |
 | One-click GB/T A3 monochrome vector PDF | Type `TZAIPLOT` in CAD or call `client.plot_booklet(...)` |
 
 ## Common Mistakes & Verified Fixes

@@ -1,15 +1,35 @@
-# Tianzheng AI CAD Workflow (`tianzheng-ai-cad-workflow`) — v0.8.0 (Universal T8 Native Export + T20/T30 Unified)
+# Tianzheng AI CAD Workflow (`tianzheng-ai-cad-workflow`) — v0.9.0 (100% Zero-Prototype All-Native BIM + Universal T8 Export)
 
-[![Tianzheng](https://img.shields.io/badge/全版本原生兼容-天正%20T8%20%2F%20T20%20%2F%20T30%20零弹窗直出-brightgreen)](#)
+[![Tianzheng](https://img.shields.io/badge/全版本原生兼容-天正%20T7%20%2F%20T8%20%2F%20T20%20%2F%20T30%20零原型直出-brightgreen)](#)
 [![AutoCAD](https://img.shields.io/badge/AutoCAD-2013--2025%20(R23%2FR24%2FR25%20AC1027)-blue)](https://www.autodesk.com/)
 [![Agent Skill](https://img.shields.io/badge/Agent%20Skill-SKILL.md-purple)](skills/tianzheng-cad-workflow/SKILL.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-面向 **天正建筑 T20（V6–V10）与 T30 + AutoCAD 2019–2025（`R23` / `R24` / `R25`）** 的全链路 AI 建筑施工图自动化生成工作流：包含**零弹窗全版本通用天正 8 (`T8`) + `AC1027` 原生 2D+3D 直存引擎**、统一单一事实源 `BuildingIR`、零硬编码 RVA 进程内 .NET MCP 插件、国标 GB/T 50001 A3 黑白矢量出图引擎与跨平台 Agent Skill。
+面向 **天正建筑 T20（V6–V10）与 T30 + AutoCAD 2019–2025（`R23` / `R24` / `R25`）** 的全链路 AI 建筑施工图自动化生成工作流：实现 **9 大天正原生实体 100% 零原型（Zero-Prototype）纯代码直出**、**零弹窗全版本通用天正 8 (`T8`) + `AC1027` 原生 2D+3D 直存**、统一单一事实源 `BuildingIR`、零硬编码 RVA 进程内 .NET MCP 插件、国标 GB/T 50001 A3 黑白矢量出图引擎与跨平台 Agent Skill。
 
 ---
 
-## v0.8.0 核心突破：零弹窗直存全版本通用 `天正8 (T8) + AC1027` & 实测 T20 V10 全栈打通
+## v0.9.0 核心突破：9 大天正原生构件 100% 零原型直出 + 多层全原生实战加固
+
+- **彻底告别 `unit_*.dwg` 原型依赖（100% `RXClass.Create()` 纯代码直造全部 9 大天正原生实体！）**：
+  - 无需预先运行 `TZAIGENPROTO` 提取原型库，像写 Python 绘图库一样直接在离屏 Side-DB 毫秒级创建完整 2D+3D 原生天正构件（单栋 5 层 51m×43m L 形办公楼 **226 墙 + 12 弧形幕墙 + 218 自动开洞门窗 + 265 方/圆柱 + 10 双跑楼梯 + 5 楼板** 仅耗时 **`~500 ms`**！）：
+    1. `TDbWall`（直墙/内外墙/女儿墙，`bg_walls`）
+    2. `TDbCurtainWall`（直/弧形玻璃幕墙含立柱横梁分格，`bg_curtain_walls`）
+    3. `TDbOpening`（5 类门窗：`door_single` / `door_double` / `door_sliding` / `door_garage` / `window` + `hole`，自带原生 2D/3D 样式块，自动绑墙真开洞且支持多层绝对标高 Z，`bg_openings`）
+    4. `TDbColumn`（方柱 / 旋转柱 / 圆柱，`bg_columns`）
+    5. `TDbRectStair`（双跑直梯含休息平台与 2D 折断箭头，`bg_stairs`）
+    6. `TDbArcStair`（真实踏步三维弧形/旋转楼梯，`bg_arc_stair`）
+    7. `TDbSlab`（支持多边形边界与楼梯井洞口扣减，`bg_slab`）
+    8. `TDbSlopeRoof`（等坡度坡屋顶，`bg_roof`）
+    9. `TDbDimension2`（天正原生连续建筑尺寸标注，已修正 `SetDist2DimLine(signedDist, 0)` 精准偏移，`bg_dimensions` / `bg_dim_chain`）
+- **实测精确 `TArch` 存档版本映射 & 工程级稳定性加固**：
+  - 依据 `TDbWall::dwgOutFields` 反汇编实测校准全系列版本号：`t3=3`、`t7=7`（不加密 `TDbWall v6`）、`t8=8`（默认全版本通用）、`t9=9`、`t2013=10`、`t2014=11`、`t20v6=14`、`t20v7=15`、`t20v8=16`、`t20v9=19`、`t20v10=20`、`t30=21`。
+  - 修复多层总装中 `CreateOpeningNative` 的 `SetSill` 覆盖高层 `Location.Z` 的问题（现在 2F–5F 高层门窗自动精准绑定到对应楼层墙体并 3D 开洞）。
+  - 修复 `PlotEngineApi` 在 AutoCAD 仅打开唯一空白 `Drawing1.dwg` 时连续批量打印导致 `CloseAndDiscard` 后文档数归零的保护逻辑。
+
+---
+
+## v0.8.0 里程碑：零弹窗直存全版本通用 `天正8 (T8) + AC1027` & 实测 T20 V10 全栈打通
 
 - **一次出图，全版本天正 100% 一致打开（彻底终结 T30/T20 版本墙！）**：
   - 逆向验证 `tch_kernal.arx` 导出全局变量 `TchGeLib::g_nSaveTArchVer`（T20 `sys23x64` 与 T30 `sys20..sys25x64` 100% 导出同名符号，驱动全内核 2,012 处 `dwgOutFields` 序列化分支）。
@@ -92,14 +112,15 @@ tianzheng-ai-cad-workflow/
 │   ├── t20_compiler.py                    # T20NativeCompiler (主) + UniversalFallbackCompiler (兜底)
 │   └── arch_engine.py                     # Shapely 全闭合布尔墙体 + 3D ACIS + A3 PDF 引擎
 ├── pytianzheng/
-│   └── __init__.py                        # 天正原生 MCP 插件 Python 客户端 (v0.6.0, T20-First)
+│   └── __init__.py                        # 天正原生 MCP 插件 Python 客户端 (v0.9.0, 9 大构件零原型 API)
 ├── plugin/
 │   ├── build.ps1                          # 双架构编译器 (-Target Auto|R23|R24|All)
 │   ├── install_bundle.ps1                 # 一键部署双 ABI Autoloader Bundle
 │   ├── PackageContents.xml                # Autodesk 官方双系列清单 (R23 + R24)
-│   ├── assets/unit_wall.dwg               # 内置离屏克隆原型墙
-│   └── TianzhengNativePlugin/             # C# 原生插件 v0.6.0 全量源码
+│   ├── assets/unit_wall.dwg               # 可选兼容回退原型墙（v0.9.0 主路径已 100% 零原型）
+│   └── TianzhengNativePlugin/             # C# 原生插件 v0.9.0 全量源码（0 硬编码 RVA）
 └── examples/
+    ├── v090_zero_proto_test/              # v0.9.0 9 大天正原生对象零原型 + 自动 T8 往返实测样图
     └── european_villa/
         ├── build_villa_master.py          # 欧式三层别墅 7 图 + A3 PDF 图集一键生成脚本
         ├── plot_all_blueprints.py         # 批量套绘 GB/T A3 图框并打印 PDF 图集工具

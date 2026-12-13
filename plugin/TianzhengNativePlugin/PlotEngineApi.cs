@@ -417,6 +417,12 @@ namespace TianzhengNativePlugin
                 {
                     if (!File.Exists(dwgPath))
                         throw new FileNotFoundException("DWG file not found: " + dwgPath);
+                    // Guard against AutoCAD auto-destroying a sole virgin Drawing1 tab on Open(),
+                    // which would leave 0 open documents after CloseAndDiscard() during batch plotting.
+                    if (Application.DocumentManager.Count <= 1 && (prevDoc == null || !File.Exists(prevDoc.Name)))
+                    {
+                        try { prevDoc = Application.DocumentManager.Add(""); } catch { }
+                    }
                     openedDoc = Application.DocumentManager.Open(dwgPath, true);
                     Application.DocumentManager.MdiActiveDocument = openedDoc;
                     doc = openedDoc;

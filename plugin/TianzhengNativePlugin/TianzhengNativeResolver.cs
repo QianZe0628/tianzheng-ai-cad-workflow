@@ -1,7 +1,7 @@
 // TianzhengNativeResolver.cs
 // ---------------------------------------------------------------------------
 // Zero-RVA dynamic symbol, layout & universal T8 serialization resolver for
-// Tianzheng tch_kernal.arx (v0.8.0).
+// Tianzheng tch_kernal.arx (v0.9.0).
 //
 // Eliminates all build-specific hardcoded RVAs so ONE compiled plugin safely
 // supports Tianzheng T20 (V6-V10) & T30 across AutoCAD R20-R25+ without
@@ -59,6 +59,19 @@ namespace TianzhengNativePlugin
         public const string SYM_OpeningData_SetRotation     = "?SetRotation@TOpeningData@@QEAAXN@Z";
         public const string SYM_OpeningData_GetLocation     = "?GetLocation@TOpeningData@@QEBA?AVTADSGePoint3d@@XZ";
         public const string SYM_OpeningData_GetRotation     = "?GetRotation@TOpeningData@@QEBANXZ";
+        public const string SYM_OpeningData_SetLocation     = "?SetLocation@TOpeningData@@QEAAXVTADSGePoint3d@@@Z";
+        public const string SYM_OpeningData_SetWidth        = "?SetWidth@TOpeningData@@UEAA?AW4ErrorStatus@Acad@@N@Z";
+        public const string SYM_OpeningData_SetHeight       = "?SetHeight@TOpeningData@@UEAA?AW4ErrorStatus@Acad@@N@Z";
+        public const string SYM_OpeningData_SetSill         = "?SetSill@TOpeningData@@UEAA?AW4ErrorStatus@Acad@@N@Z";
+        public const string SYM_OpeningData_SetThickness    = "?SetThickness@TOpeningData@@QEAA?AW4ErrorStatus@Acad@@N@Z";
+        public const string SYM_OpeningData_SetLabel        = "?SetLabel@TOpeningData@@QEAA?AW4ErrorStatus@Acad@@PEB_W@Z";
+        public const string SYM_OpeningData_SetLabelPos     = "?SetLabelPos@TOpeningData@@QEAAXVTADSGePoint3d@@@Z";
+        public const string SYM_Opening_GetDefaultLabPos    = "?GetDefaultLabPos@TDbOpening@@QEBA?AVTADSGePoint3d@@XZ";
+        public const string SYM_Opening_SetTextStyle        = "?SetTextStyle@TDbOpening@@QEAAXVAcDbObjectId@@@Z";
+        public const string SYM_Opening_SetTextHeight       = "?SetTextHeight@TDbOpening@@QEAAXNH@Z";
+        public const string SYM_Opening_SetLabelVisible     = "?SetLabelVisible@TDbOpening@@QEAAX_N@Z";
+        public const string SYM_Opening_SetLayerFrame3d     = "?SetLayerFrame3d@TDbOpening@@QEAAXVAcDbObjectId@@@Z";
+        public const string SYM_Opening_SetLayerGlass3d     = "?SetLayerGlass3d@TDbOpening@@QEAAXVAcDbObjectId@@@Z";
 
         public const string SYM_ColData_GetLocation         = "?GetLocation@TColumnData@@QEBA?AVTADSGePoint3d@@XZ";
         public const string SYM_ColData_SetLocation         = "?SetLocation@TColumnData@@QEAAXAEBVTADSGePoint3d@@@Z";
@@ -72,6 +85,7 @@ namespace TianzhengNativePlugin
 
         public const string SYM_Col_SetSecParaB             = "?SetSecParaB@TDbColumn@@QEAAXN@Z";
         public const string SYM_Col_SetSecParaH             = "?SetSecParaH@TDbColumn@@QEAAXN@Z";
+        public const string SYM_Col_SetLabel                = "?SetLabel@TDbColumn@@QEAAXPEB_W@Z";
         public const string SYM_Col_UpdateAssocWallGraphics = "?UpdateAssocWallGraphics@TDbColumn@@QEBAXXZ";
 
         public const string SYM_Poly2D_Ctor                 = "??0TGGePoly2D@@QEAA@XZ";
@@ -96,6 +110,81 @@ namespace TianzhengNativePlugin
         public const string SYM_SlopeRoof_Ctor              = "??0TDbSlopeRoof@@QEAA@XZ";
         public const string SYM_SlopeRoof_InitEqualSlope    = "?InitEqualSlope@TSlopeRoof@@QEAAXAEBVTGGePoly2D@@N@Z";
         public const string SYM_SlopeRoof_SetElevation      = "?SetElevation@TSlopeRoof@@QEAAXN@Z";
+
+        // ---- Zero-Prototype Native RectStair (TDbRectStair, common to T20 V10 & T30 R24/R25) ----
+        public const string SYM_RectStair_SetLocation       = "?SetLocation@TDbRectStair@@QEAAXAEBVTADSGePoint3d@@@Z";
+        public const string SYM_RectStair_SetRotation       = "?SetRotation@TDbRectStair@@QEAAXN@Z";
+        public const string SYM_RectStair_SetElevation      = "?SetElevation@TDbRectStair@@QEAAXN@Z";
+        public const string SYM_RectStair_SetStepHeight     = "?SetStepHeight@TDbRectStair@@QEAAXN@Z";
+        public const string SYM_RectStair_SetStepWidth      = "?SetStepWidth@TDbRectStair@@QEAAXN@Z";
+        public const string SYM_RectStair_SetStepNum1       = "?SetStepNum1@TDbRectStair@@QEAAXE@Z";
+        public const string SYM_RectStair_SetStepNum2       = "?SetStepNum2@TDbRectStair@@QEAAXE@Z";
+        public const string SYM_RectStair_SetStairWidth     = "?SetStairWidth@TDbRectStair@@QEAAXN@Z";
+        public const string SYM_RectStair_SetStairWidth2    = "?SetStairWidth2@TDbRectStair@@QEAAXN@Z";
+        public const string SYM_RectStair_SetSpaceWidth     = "?SetSpaceWidth@TDbRectStair@@QEAAXN@Z";
+        public const string SYM_RectStair_SetSlabSize       = "?SetSlabSize@TDbRectStair@@QEAAXN@Z";
+        public const string SYM_RectStair_SetSlabSize1      = "?SetSlabSize1@TDbRectStair@@QEAAXN@Z";
+        public const string SYM_RectStair_SetSlabSize2      = "?SetSlabSize2@TDbRectStair@@QEAAXN@Z";
+        public const string SYM_RectStair_SetSlabThick      = "?SetSlabThick@TDbRectStair@@QEAAXN@Z";
+        public const string SYM_RectStair_SetSlant          = "?SetSlant@TDbRectStair@@QEAAXH@Z";
+        public const string SYM_RectStair_SetShowSlab       = "?SetShowSlab@TDbRectStair@@QEAAXH@Z";
+        public const string SYM_RectStair_SetAutoRail       = "?SetAutoRail@TDbRectStair@@QEAAXH@Z";
+        public const string SYM_RectStair_SetRailHeight     = "?SetRailHeight@TDbRectStair@@QEAAXN@Z";
+        public const string SYM_RectStair_SetArrow          = "?SetArrow@TDbRectStair@@QEAAXH@Z";
+        public const string SYM_RectStair_SetAscent         = "?SetAscent@TDbRectStair@@QEAAXH@Z";
+        public const string SYM_RectStair_SetStartSide      = "?SetStartSide@TDbRectStair@@QEAAXH@Z";
+        public const string SYM_RectStair_SetViewCtrl       = "?SetViewCtrl@TDbRectStair@@QEAAXE@Z";
+        public const string SYM_RectStair_SetSectElev       = "?SetSectElev@TDbRectStair@@QEAAXN@Z";
+        public const string SYM_RectStair_SetDefaultSectPos = "?SetDefaultSectPos@TDbRectStair@@QEAAXXZ";
+        public const string SYM_RectStair_SetTextUp         = "?SetTextUp@TDbRectStair@@QEAAXPEB_W@Z";
+        public const string SYM_RectStair_SetTextDown       = "?SetTextDown@TDbRectStair@@QEAAXPEB_W@Z";
+        public const string SYM_RectStair_SetTextHeight     = "?SetTextHeight@TDbRectStair@@QEAAXN@Z";
+        public const string SYM_RectStair_SetTextStyle      = "?SetTextStyle@TDbRectStair@@QEAAXVAcDbObjectId@@@Z";
+        public const string SYM_RectStair_SetLayerStep3d    = "?SetLayerStep3d@TDbRectStair@@QEAAXVAcDbObjectId@@@Z";
+        public const string SYM_RectStair_SetLayerRail3d    = "?SetLayerRail3d@TDbRectStair@@QEAAXVAcDbObjectId@@@Z";
+        public const string SYM_RectStair_SetLayerHand3d    = "?SetLayerHand3d@TDbRectStair@@QEAAXVAcDbObjectId@@@Z";
+
+        // ---- Native Curved/Arc Stair (TDbArcStair : TDbStair, common to T20 V10 & T30 R24/R25) ----
+        public const string SYM_ArcStair_SetCenter          = "?SetCenter@TDbArcStair@@QEAAXAEBVTADSGePoint3d@@@Z";
+        public const string SYM_ArcStair_SetElevation       = "?SetElevation@TDbArcStair@@UEAAXN@Z";
+        public const string SYM_ArcStair_SetRadiusIn        = "?SetRadiusIn@TDbArcStair@@QEAAXN@Z";
+        public const string SYM_ArcStair_SetRadiusOut       = "?SetRadiusOut@TDbArcStair@@QEAAXN@Z";
+        public const string SYM_ArcStair_SetStartAngle      = "?SetStartAngle@TDbArcStair@@QEAAXN@Z";
+        public const string SYM_ArcStair_SetSweepAngle      = "?SetSweepAngle@TDbArcStair@@QEAAXN@Z";
+        public const string SYM_Stair_SetStepNum            = "?SetStepNum@TDbStair@@QEAAXH@Z";
+        public const string SYM_Stair_SetStepHeight         = "?SetStepHeight@TDbStair@@QEAAXN@Z";
+        public const string SYM_Stair_SetSlabThick          = "?SetSlabThick@TDbStair@@QEAAXN@Z";
+        public const string SYM_Stair_SetHas3D              = "?SetHas3D@TDbStair@@QEAAXH@Z";
+        public const string SYM_Stair_SetArrow              = "?SetArrow@TDbStair@@QEAAXH@Z";
+        public const string SYM_Stair_SetAscent             = "?SetAscent@TDbStair@@QEAAXH@Z";
+        public const string SYM_Stair_SetSlant              = "?SetSlant@TDbStair@@QEAAXH@Z";
+        public const string SYM_Stair_SetLayerStep3d        = "?SetLayerStep3d@TDbStair@@QEAAXVAcDbObjectId@@@Z";
+
+        // ---- Native Glass Curtain Wall (TDbCurtainWall : TDbWall, common to T20 V10 & T30 R24/R25) ----
+        public const string SYM_Curtain_SetColAverage       = "?SetColAverage@TDbCurtainWall@@QEAAXH@Z";
+        public const string SYM_Curtain_SetColNum           = "?SetColNum@TDbCurtainWall@@QEAAXE@Z";
+        public const string SYM_Curtain_SetColU             = "?SetColU@TDbCurtainWall@@QEAAXN@Z";
+        public const string SYM_Curtain_SetColV             = "?SetColV@TDbCurtainWall@@QEAAXN@Z";
+        public const string SYM_Curtain_SetRowAverage       = "?SetRowAverage@TDbCurtainWall@@QEAAXH@Z";
+        public const string SYM_Curtain_SetRowNum           = "?SetRowNum@TDbCurtainWall@@QEAAXE@Z";
+        public const string SYM_Curtain_SetRowU             = "?SetRowU@TDbCurtainWall@@QEAAXN@Z";
+        public const string SYM_Curtain_SetRowV             = "?SetRowV@TDbCurtainWall@@QEAAXN@Z";
+        public const string SYM_Curtain_SetTopRow           = "?SetTopRow@TDbCurtainWall@@QEAAXH@Z";
+        public const string SYM_Curtain_SetBotRow           = "?SetBotRow@TDbCurtainWall@@QEAAXH@Z";
+        public const string SYM_Curtain_SetLayerCol3d       = "?SetLayerCol3d@TDbCurtainWall@@QEAAXVAcDbObjectId@@@Z";
+        public const string SYM_Curtain_SetLayerRow3d       = "?SetLayerRow3d@TDbCurtainWall@@QEAAXVAcDbObjectId@@@Z";
+        public const string SYM_Curtain_SetLayerGlass3d     = "?SetLayerGlass3d@TDbCurtainWall@@QEAAXVAcDbObjectId@@@Z";
+
+        // ---- Native Architectural Dimension (TDbDimension2, common to T20 V10 & T30 R24/R25) ----
+        public const string SYM_Dim2_SetLocation            = "?SetLocation@TDbDimension2@@QEAAXVTADSGePoint3d@@@Z";
+        public const string SYM_Dim2_SetRotation            = "?SetRotation@TDbDimension2@@QEAAXN@Z";
+        public const string SYM_Dim2_AppendSegment          = "?AppendSegment@TDbDimension2@@QEAAXNH@Z";
+        public const string SYM_Dim2_SetDimLinePos          = "?SetDimLinePos@TDbDimension2@@QEAAHVTADSGePoint3d@@@Z";
+        public const string SYM_Dim2_SetDist2DimLine        = "?SetDist2DimLine@TDbDimension2@@QEAAXNH@Z";
+        public const string SYM_Dim2_SetRealDist2DimLine    = "?SetRealDist2DimLine@TDbDimension2@@QEAAXN@Z";
+        public const string SYM_Dim2_SetStyleId             = "?SetStyleId@TDbDimension2@@QEAAXVAcDbObjectId@@@Z";
+        public const string SYM_Dim2_SetScaleFactors        = "?SetScaleFactors@TDbDimension2@@QEAAXN@Z";
+        public const string SYM_Dim2_SetTextContent         = "?SetTextContent@TDbDimension2@@QEAAXHPEB_W@Z";
 
         // ---- Universal T8/T20/T30 serialization version global (exported in T20 & T30) ----
         // Exact same global read by all 2,012 dwgOutFields() paths and SaveAsOldVer (整图导出)!
@@ -151,6 +240,10 @@ namespace TianzhengNativePlugin
             SYM_Slab_SetOutline,
             SYM_Slab_AddHole,
             SYM_SlopeRoof_InitEqualSlope,
+            SYM_RectStair_SetLocation,
+            SYM_ArcStair_SetCenter,
+            SYM_Curtain_SetColNum,
+            SYM_Dim2_AppendSegment,
             SYM_SaveTArchVer
         };
 
@@ -609,12 +702,17 @@ namespace TianzhengNativePlugin
             if (s == "t20" || s == "t20v10" || s == "20")
                 return 20;
             if (s == "t20v9" || s == "19") return 19;
-            if (s == "t20v8" || s == "18") return 18;
-            if (s == "t20v7" || s == "17") return 17;
-            if (s == "t20v6" || s == "16") return 16;
+            // Disassembly of TDbWall::dwgOutFields proves exact g_nSaveTArchVer mapping:
+            //   5->w4, 6->w5, 7->w6 (T7 unencrypted), 8->w7 (T8 universal!), 9->w8 (T9),
+            //   10..13->w9 (T2013/T2014), 14->w10 (T20 V6), 15->w11 (T20 V7),
+            //   >=16->w12 + sub-byte (T20 V8..V10 / T30 V1 — rejected by older T20 builds!).
+            if (s == "t20v8" || s == "16") return 16;
+            if (s == "t20v7" || s == "15") return 15;
+            if (s == "t20v6" || s == "14") return 14;
             if (s == "t2014" || s == "11") return 11;
             if (s == "t2013" || s == "10") return 10;
             if (s == "t9" || s == "9") return 9;
+            if (s == "t7" || s == "tarch7" || s == "7") return 7;
             if (s == "t3" || s == "tarch3" || s == "3") return 3;
 
             int parsed;
@@ -629,14 +727,18 @@ namespace TianzhengNativePlugin
             {
                 case 0:  return "host_native";
                 case 3:  return "T3 (天正3 / 2D)";
+                case 7:  return "T7 (天正7 未加密墙体)";
                 case 8:  return "T8 (天正8 通用原生2D+3D)";
                 case 9:  return "T9 (天正9)";
                 case 10: return "T2013 (天正2013)";
                 case 11: return "T2014 (天正2014)";
+                case 14: return "T20 V6";
+                case 15: return "T20 V7";
+                case 16: return "T20 V8";
+                case 19: return "T20 V9";
+                case 20: return "T20 V10";
                 case 21: return "T30 V1";
                 default:
-                    if (ver >= 12 && ver <= 20)
-                        return "T20 V" + (ver - 10).ToString();
                     return "TArch(" + ver.ToString() + ")";
             }
         }
@@ -721,10 +823,10 @@ namespace TianzhengNativePlugin
                 try { db.Saveproxygraphics = 1; } catch { }
             }
 
-            // Mirror SaveAsOldVer (cmp g_nSaveTArchVer, 0x11): when saving Side-DB/clone as < T20 V7
-            // (including T8), strip T30/T20V7+ global manager NOD entries so older Tianzheng builds
-            // see a 100% pure T8 named-object dictionary.
-            if (cleanFutureDicts && requestedVer > 0 && requestedVer < 17)
+            // Mirror SaveAsOldVer (cmp g_nSaveTArchVer, 0x11 / 0x14): when saving Side-DB/clone as < T20 V10
+            // (including T8), strip T30/T20V7+ global manager NOD entries & future TCH_*_DATA dicts so older
+            // Tianzheng builds see a 100% pure T8 named-object dictionary.
+            if (cleanFutureDicts && requestedVer > 0 && requestedVer < 20)
             {
                 try
                 {
@@ -736,14 +838,30 @@ namespace TianzhengNativePlugin
                         {
                             try
                             {
-                                DBObject obj = tr.GetObject(entry.Value, OpenMode.ForRead, false);
-                                if (obj != null)
+                                string key = entry.Key ?? "";
+                                bool matchKey =
+                                    string.Equals(key, "TCH_COLU_DATA", StringComparison.OrdinalIgnoreCase) ||
+                                    string.Equals(key, "TCH_WALL_DATA", StringComparison.OrdinalIgnoreCase) ||
+                                    string.Equals(key, "TCH_BEAM_DATA", StringComparison.OrdinalIgnoreCase) ||
+                                    string.Equals(key, "TCH_SLAB_DATA", StringComparison.OrdinalIgnoreCase);
+
+                                if (matchKey)
                                 {
-                                    string cls = obj.GetRXClass().Name;
-                                    if (string.Equals(cls, "TDbBuildingManager", StringComparison.OrdinalIgnoreCase) ||
-                                        string.Equals(cls, "TDbOpeningDetailManager", StringComparison.OrdinalIgnoreCase))
+                                    toErase.Add(entry.Value);
+                                    continue;
+                                }
+
+                                if (requestedVer < 17)
+                                {
+                                    DBObject obj = tr.GetObject(entry.Value, OpenMode.ForRead, false);
+                                    if (obj != null)
                                     {
-                                        toErase.Add(entry.Value);
+                                        string cls = obj.GetRXClass().Name;
+                                        if (string.Equals(cls, "TDbBuildingManager", StringComparison.OrdinalIgnoreCase) ||
+                                            string.Equals(cls, "TDbOpeningDetailManager", StringComparison.OrdinalIgnoreCase))
+                                        {
+                                            toErase.Add(entry.Value);
+                                        }
                                     }
                                 }
                             }

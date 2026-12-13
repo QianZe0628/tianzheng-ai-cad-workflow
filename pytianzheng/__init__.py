@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-pytianzheng (v0.8.0) - T20 & T30 Unified Python client for TianzhengNativePlugin
+pytianzheng (v0.9.0) - 100% Zero-Prototype Native Tianzheng T20 & T30 Python Client
 (Supports Tianzheng T20 V6-V10 & T30 across AutoCAD 2019-2025 [R23/R24/R25];
- defaults to zero-dialog universal 天正8 [T8] + AC1027 saving with PROXYGRAPHICS=1!).
+ 100% zero-prototype RXClass.Create() for Wall/Column/Opening/RectStair/ArcStair/CurtainWall/Slab/Roof/Dimension2,
+ and defaults to zero-dialog universal 天正8 [T8] + AC1027 saving with PROXYGRAPHICS=1!).
 
 Supports:
   1. Foreground mode: tz.connect() or tz.connect_t20() -> live Tianzheng T20/T30 GUI (port 18924)
@@ -24,10 +25,11 @@ import json
 import urllib.request
 from typing import Any, Sequence
 
-__version__ = "0.8.0"
+__version__ = "0.9.0"
 
 DEFAULT_URL = "http://127.0.0.1:18924"
 DEFAULT_BG_URL = "http://127.0.0.1:18925"
+_NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 class TianzhengError(RuntimeError):
@@ -42,7 +44,7 @@ class TianzhengClient:
         self._req_id = 0
 
     def health(self) -> dict[str, Any]:
-        with urllib.request.urlopen(f"{self.base_url}/health", timeout=5) as r:
+        with _NO_PROXY_OPENER.open(f"{self.base_url}/health", timeout=5) as r:
             return json.loads(r.read().decode("utf-8"))
 
     def edition(self) -> str:
@@ -76,7 +78,7 @@ class TianzhengClient:
             headers={"Content-Type": "application/json; charset=utf-8"},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=self.timeout) as r:
+        with _NO_PROXY_OPENER.open(req, timeout=self.timeout) as r:
             resp = json.loads(r.read().decode("utf-8"))
         if "error" in resp:
             raise TianzhengError(str(resp["error"]))
@@ -263,10 +265,13 @@ class TianzhengClient:
         instances: Sequence[dict[str, Any]],
         prototype_dwg: str = "",
         filter_class: str = "",
+        use_direct: bool | None = None,
     ) -> dict[str, Any]:
-        """Clone native Tianzheng T20/T30 objects off-screen from prototypes/unit_<kind>.dwg
-        (kind: 'column', 'opening', 'stair', 'balcony', 'slab', 'roof') with exact placement,
-        rotation_deg, and COM properties (e.g. Width, Height, WinSill, StairHeight, StepNum, Diameter)."""
+        """Create native Tianzheng T20/T30 objects off-screen in a Side Database.
+
+        v0.9.0: ``column``, ``opening``, and ``stair`` (``TDbRectStair``) use 100% ZERO-PROTOTYPE
+        direct ``RXClass.Create()`` by default when ``prototype_dwg`` is omitted!
+        """
         payload: dict[str, Any] = {
             "session_id": session_id,
             "kind": kind,
@@ -276,7 +281,148 @@ class TianzhengClient:
             payload["prototype_dwg"] = prototype_dwg
         if filter_class:
             payload["filter_class"] = filter_class
+        if use_direct is not None:
+            payload["use_direct"] = bool(use_direct)
         return self.call("bg_clone_objects", payload)
+
+    # --- v0.9.0 100% Zero-Prototype Ergonomic Pythonic Builders ---
+    def bg_columns(self, session_id: str, instances: Sequence[dict[str, Any]]) -> dict[str, Any]:
+        """Create native rectangular or circular TDbColumn entities off-screen with ZERO prototype DWGs."""
+        return self.bg_objects(session_id, "column", instances, use_direct=True)
+
+    def bg_openings(
+        self,
+        session_id: str,
+        instances: Sequence[dict[str, Any]],
+        auto_bind: bool = False,
+        tolerance: float = 260.0,
+    ) -> dict[str, Any]:
+        """Create native 2D+3D TDbOpening entities (door/window/double/sliding/garage/hole) with ZERO prototype DWGs."""
+        res = self.bg_objects(session_id, "opening", instances, use_direct=True)
+        if auto_bind and res.get("created_objects", 0) > 0:
+            res["bind"] = self.bind_openings(session_id=session_id, tolerance=tolerance)
+        return res
+
+    def bg_stairs(self, session_id: str, instances: Sequence[dict[str, Any]]) -> dict[str, Any]:
+        """Create native 2D+3D double-flight TDbRectStair entities off-screen with ZERO prototype DWGs."""
+        return self.bg_objects(session_id, "stair", instances, use_direct=True)
+
+    def bg_arc_stair(
+        self,
+        session_id: str,
+        cx: float,
+        cy: float,
+        radius_in: float = 1200.0,
+        radius_out: float = 2600.0,
+        start_angle: float = 0.0,
+        sweep_angle: float = 180.0,
+        step_num: int = 20,
+        stair_height: float = 3600.0,
+        elevation: float = 0.0,
+        slab_thick: float = 120.0,
+        ascent: int = 0,
+        layer: str = "STAIR",
+    ) -> dict[str, Any]:
+        """Create a native 2D+3D curved/arc staircase (TDbArcStair) directly via RXClass.Create (zero prototypes)."""
+        return self.call(
+            "bg_create_arc_stair",
+            {
+                "session_id": session_id,
+                "cx": float(cx),
+                "cy": float(cy),
+                "radius_in": float(radius_in),
+                "radius_out": float(radius_out),
+                "start_angle": float(start_angle),
+                "sweep_angle": float(sweep_angle),
+                "step_num": int(step_num),
+                "stair_height": float(stair_height),
+                "elevation": float(elevation),
+                "slab_thick": float(slab_thick),
+                "ascent": int(ascent),
+                "layer": layer,
+            },
+        )
+
+    def bg_curtain_walls(
+        self,
+        session_id: str,
+        walls: Sequence[tuple[float, float, float, float] | dict[str, Any]],
+        height: float = 3600.0,
+        thickness: float = 150.0,
+        elevation: float = 0.0,
+        col_num: int = 0,
+        row_num: int = 0,
+        col_u: float = 60.0,
+        col_v: float = 120.0,
+        row_u: float = 60.0,
+        row_v: float = 100.0,
+        layer: str = "CURTAIN",
+    ) -> dict[str, Any]:
+        """Create native 2D+3D straight or curved glass curtain walls (TDbCurtainWall) directly via RXClass.Create."""
+        wall_dicts = []
+        for w in walls:
+            if isinstance(w, dict):
+                wall_dicts.append(w)
+            else:
+                x1, y1, x2, y2 = w
+                wall_dicts.append({"x1": float(x1), "y1": float(y1), "x2": float(x2), "y2": float(y2)})
+        return self.call(
+            "bg_create_curtain_wall",
+            {
+                "session_id": session_id,
+                "walls": wall_dicts,
+                "height": float(height),
+                "thickness": float(thickness),
+                "elevation": float(elevation),
+                "col_num": int(col_num),
+                "row_num": int(row_num),
+                "col_u": float(col_u),
+                "col_v": float(col_v),
+                "row_u": float(row_u),
+                "row_v": float(row_v),
+                "layer": layer,
+            },
+        )
+
+    def bg_dimensions(
+        self,
+        session_id: str,
+        dimensions: Sequence[dict[str, Any]],
+        scale: float = 100.0,
+        offset: float = -800.0,
+        layer: str = "DIM",
+    ) -> dict[str, Any]:
+        """Create native Tianzheng continuous architectural dimensions (TDbDimension2) directly via RXClass.Create."""
+        return self.call(
+            "bg_create_dimension",
+            {
+                "session_id": session_id,
+                "dimensions": list(dimensions),
+                "scale": float(scale),
+                "offset": float(offset),
+                "layer": layer,
+            },
+        )
+
+    def bg_dim_chain(
+        self,
+        session_id: str,
+        points: Sequence[tuple[float, float]],
+        offset: float = -800.0,
+        scale: float = 100.0,
+        texts: Sequence[str] | None = None,
+        layer: str = "DIM",
+    ) -> dict[str, Any]:
+        """Create one continuous native Tianzheng TDbDimension2 chain across 2+ collinear points."""
+        item: dict[str, Any] = {
+            "points": [[float(x), float(y)] for x, y in points],
+            "offset": float(offset),
+            "scale": float(scale),
+            "layer": layer,
+        }
+        if texts:
+            item["texts"] = list(texts)
+        return self.bg_dimensions(session_id, [item], scale=scale, offset=offset, layer=layer)
 
     # --- v0.7.0 Native Tianzheng operations (zero-RVA, T20 & T30, R20-R25+) ---
     def bind_openings(

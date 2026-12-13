@@ -773,9 +773,114 @@ namespace TianzhengNativePlugin
         }
 
         // =========================================================================
-        // 3B. GENERIC OFF-SCREEN TIANZHENG T20/T30 PROTOTYPE CLONER
-        //     Supports TDbColumn, TDbOpening, TDbRectStair, TDbBalcony, TDbSlab, TDbSlopeRoof!
+        // 3B. ZERO-PROTOTYPE DIRECT NATIVE OBJECT FACTORY + PROTOTYPE CLONER (v0.9.0)
+        //     column / opening / stair (TDbRectStair): 100% ZERO-PROTOTYPE RXClass.Create()!
+        //     Other kinds (or explicit prototype_dwg): falls back cleanly to WblockCloneObjects.
         // =========================================================================
+        private static double GetPropDouble(Dictionary<string, object> d, Dictionary<string, object> props, double defVal, params string[] keys)
+        {
+            foreach (string k in keys)
+            {
+                if (props != null)
+                {
+                    foreach (var kv in props)
+                    {
+                        if (string.Equals(kv.Key, k, StringComparison.OrdinalIgnoreCase) && kv.Value != null)
+                        {
+                            try { return Convert.ToDouble(kv.Value); } catch { }
+                        }
+                    }
+                }
+                if (d != null)
+                {
+                    foreach (var kv in d)
+                    {
+                        if (string.Equals(kv.Key, k, StringComparison.OrdinalIgnoreCase) && kv.Value != null)
+                        {
+                            try { return Convert.ToDouble(kv.Value); } catch { }
+                        }
+                    }
+                }
+            }
+            return defVal;
+        }
+
+        private static double? GetPropNullableDouble(Dictionary<string, object> d, Dictionary<string, object> props, params string[] keys)
+        {
+            foreach (string k in keys)
+            {
+                if (props != null)
+                {
+                    foreach (var kv in props)
+                    {
+                        if (string.Equals(kv.Key, k, StringComparison.OrdinalIgnoreCase) && kv.Value != null)
+                        {
+                            try { return Convert.ToDouble(kv.Value); } catch { }
+                        }
+                    }
+                }
+                if (d != null)
+                {
+                    foreach (var kv in d)
+                    {
+                        if (string.Equals(kv.Key, k, StringComparison.OrdinalIgnoreCase) && kv.Value != null)
+                        {
+                            try { return Convert.ToDouble(kv.Value); } catch { }
+                        }
+                    }
+                }
+            }
+            return null;
+        }
+
+        private static string GetPropString(Dictionary<string, object> d, Dictionary<string, object> props, string defVal, params string[] keys)
+        {
+            foreach (string k in keys)
+            {
+                if (props != null)
+                {
+                    foreach (var kv in props)
+                    {
+                        if (string.Equals(kv.Key, k, StringComparison.OrdinalIgnoreCase) && kv.Value != null)
+                            return Convert.ToString(kv.Value);
+                    }
+                }
+                if (d != null)
+                {
+                    foreach (var kv in d)
+                    {
+                        if (string.Equals(kv.Key, k, StringComparison.OrdinalIgnoreCase) && kv.Value != null)
+                            return Convert.ToString(kv.Value);
+                    }
+                }
+            }
+            return defVal;
+        }
+
+        private static object GetPropRaw(Dictionary<string, object> d, Dictionary<string, object> props, params string[] keys)
+        {
+            foreach (string k in keys)
+            {
+                if (props != null)
+                {
+                    foreach (var kv in props)
+                    {
+                        if (string.Equals(kv.Key, k, StringComparison.OrdinalIgnoreCase) && kv.Value != null)
+                            return kv.Value;
+                    }
+                }
+                if (d != null)
+                {
+                    foreach (var kv in d)
+                    {
+                        if (string.Equals(kv.Key, k, StringComparison.OrdinalIgnoreCase) && kv.Value != null)
+                            return kv.Value;
+                    }
+                }
+            }
+            return null;
+        }
+
         public static Dictionary<string, object> CloneObjectsFromPrototype(Dictionary<string, object> args)
         {
             SideSession sess = GetSession(args);
@@ -783,6 +888,134 @@ namespace TianzhengNativePlugin
             string protoDwg = JsonHelper.GetString(args, "prototype_dwg", "");
             string filterClass = JsonHelper.GetString(args, "filter_class", "");
             var instances = JsonHelper.GetList(args, "instances");
+            bool explicitProto = !string.IsNullOrWhiteSpace(protoDwg);
+            bool useDirect = JsonHelper.GetBool(args, "use_direct", !explicitProto);
+
+            if (instances.Count == 0)
+                throw new ArgumentException("instances array is required: [{x, y, z, rotation_deg, properties:{...}}, ...]");
+
+            bool supportsDirect = (kind == "column" || kind == "col" || kind == "opening" || kind == "door" || kind == "window" || kind == "stair" || kind == "rect_stair");
+
+            // v0.9.0: Zero-prototype direct native RXClass.Create() path (ZERO unit_*.dwg needed, single Transaction!)
+            if (useDirect && supportsDirect)
+            {
+                return (Dictionary<string, object>)CadDispatcher.InvokeOnIdle(() =>
+                {
+                    Database prevDb = HostApplicationServices.WorkingDatabase;
+                    Database dstDb = sess.Db;
+                    int created = 0;
+                    var handles = new List<string>();
+                    var notes = new List<string>();
+
+                    try
+                    {
+                        HostApplicationServices.WorkingDatabase = dstDb;
+                        using (Transaction tr = dstDb.TransactionManager.StartTransaction())
+                        {
+                            BlockTable bt = (BlockTable)tr.GetObject(dstDb.BlockTableId, OpenMode.ForRead);
+                            BlockTableRecord ms = (BlockTableRecord)tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForWrite);
+
+                            foreach (object obj in instances)
+                            {
+                                var d = obj as Dictionary<string, object>;
+                                if (d == null) continue;
+                                var props = JsonHelper.GetDict(d, "properties");
+                                double tx = JsonHelper.GetDouble(d, "x", 0.0);
+                                double ty = JsonHelper.GetDouble(d, "y", 0.0);
+                                double tz = JsonHelper.GetDouble(d, "z", 0.0);
+                                double rotDeg = JsonHelper.GetDouble(d, "rotation_deg", 0.0);
+                                string layer = GetPropString(d, props, "", "Layer", "layer");
+
+                                try
+                                {
+                                    Entity ent = null;
+                                    if (kind == "column" || kind == "col")
+                                    {
+                                        double? cw = GetPropNullableDouble(d, props, "Width", "ColumnWidthB", "width");
+                                        double? cd = GetPropNullableDouble(d, props, "Deep", "Depth", "ColumnHeightH", "depth", "deep");
+                                        double? cdia = GetPropNullableDouble(d, props, "Diameter", "diameter");
+                                        double ch = GetPropDouble(d, props, 3600.0, "Height", "height");
+                                        double elev = GetPropDouble(d, props, tz, "Elevation", "elevation");
+                                        string lbl = GetPropString(d, props, "", "Label", "label");
+                                        ent = NativeTianzhengOps.CreateColumnNative(
+                                            dstDb, ms, tr, tx, ty, elev, rotDeg, cw, cd, cdia, ch, lbl, layer);
+                                    }
+                                    else if (kind == "opening" || kind == "door" || kind == "window")
+                                    {
+                                        object rawKind = GetPropRaw(d, props, "OpeningKind", "Kind", "kind");
+                                        if (rawKind == null && (kind == "door" || kind == "window")) rawKind = kind;
+                                        string subKind = GetPropString(d, props, "", "SubKind", "sub_kind");
+                                        double w = GetPropDouble(d, props, 0.0, "Width", "width");
+                                        double h = GetPropDouble(d, props, 0.0, "Height", "height");
+                                        double sill = GetPropDouble(d, props, -1.0, "WinSill", "Sill", "sill");
+                                        double th = GetPropDouble(d, props, 240.0, "Thickness", "WallThick", "thickness");
+                                        int quad = (int)Math.Round(GetPropDouble(d, props, 0.0, "Quadrant", "quadrant"));
+                                        string lbl = GetPropString(d, props, "", "Label", "label");
+                                        bool c2 = JsonHelper.GetBool(props, "ClearStyle2d", false);
+                                        bool c3 = JsonHelper.GetBool(props, "ClearStyle3d", false);
+                                        ent = NativeTianzhengOps.CreateOpeningNative(
+                                            dstDb, ms, tr, tx, ty, tz, rotDeg, rawKind, subKind,
+                                            w, h, sill, th, quad, lbl, layer, c2, c3);
+                                    }
+                                    else if (kind == "stair" || kind == "rect_stair")
+                                    {
+                                        double elev = GetPropDouble(d, props, tz, "Elevation", "elevation");
+                                        double sh = GetPropDouble(d, props, 3600.0, "StairHeight", "Height", "stair_height", "height");
+                                        int stepNum = (int)Math.Round(GetPropDouble(d, props, 20.0, "StepNum", "step_num"));
+                                        int stepNum1 = (int)Math.Round(GetPropDouble(d, props, 0.0, "StepNum1", "step_num1"));
+                                        int stepNum2 = (int)Math.Round(GetPropDouble(d, props, 0.0, "StepNum2", "step_num2"));
+                                        double fw = GetPropDouble(d, props, 1200.0, "FlightWidth", "StairWidth", "flight_width");
+                                        double fw2 = GetPropDouble(d, props, fw, "FlightWidth2", "StairWidth2", "flight_width2");
+                                        double ww = GetPropDouble(d, props, 150.0, "WellWidth", "SpaceWidth", "well_width");
+                                        double tw = GetPropDouble(d, props, 280.0, "StepWidth", "TreadWidth", "tread_width");
+                                        double ld = GetPropDouble(d, props, Math.Max(1200.0, Math.Max(fw, fw2)), "SlabSize", "LandingDepth", "landing_depth");
+                                        double fs1 = GetPropDouble(d, props, 0.0, "FloorSlab1", "SlabSize1", "floor_slab1");
+                                        double fs2 = GetPropDouble(d, props, 0.0, "FloorSlab2", "SlabSize2", "floor_slab2");
+                                        double st = GetPropDouble(d, props, 120.0, "SlabThick", "slab_thick");
+                                        double rh = GetPropDouble(d, props, 950.0, "RailHeight", "rail_height");
+                                        bool showSlab = GetPropDouble(d, props, 1.0, "ShowSlab", "show_slab") != 0.0;
+                                        int startSide = (int)Math.Round(GetPropDouble(d, props, 0.0, "StartSide", "start_side"));
+                                        int viewCtrl = (int)Math.Round(GetPropDouble(d, props, 0.0, "ViewCtrl", "view_ctrl"));
+                                        bool isRamp = GetPropDouble(d, props, 0.0, "IsRamp", "Ascent", "is_ramp", "ascent") != 0.0;
+                                        string txtUp = GetPropString(d, props, "上", "TextUp", "text_up");
+                                        string txtDn = GetPropString(d, props, "下", "TextDown", "text_down");
+                                        ent = NativeTianzhengOps.CreateRectStairNative(
+                                            dstDb, ms, tr, tx, ty, elev, rotDeg, sh, stepNum, stepNum1, stepNum2,
+                                            fw, fw2, ww, tw, ld, fs1, fs2, st, rh, showSlab, startSide, viewCtrl, isRamp, txtUp, txtDn, layer);
+                                    }
+
+                                    if (ent != null)
+                                    {
+                                        created++;
+                                        handles.Add(ent.Handle.ToString());
+                                    }
+                                }
+                                catch (Exception iex)
+                                {
+                                    if (notes.Count < 8) notes.Add("Direct(" + kind + "): " + iex.Message);
+                                }
+                            }
+                            tr.Commit();
+                        }
+                    }
+                    finally
+                    {
+                        if (prevDb != null && !prevDb.IsDisposed)
+                            HostApplicationServices.WorkingDatabase = prevDb;
+                    }
+
+                    return new Dictionary<string, object>
+                    {
+                        { "ok", created > 0 },
+                        { "method", "native_direct_rxclass" },
+                        { "session_id", sess.Id },
+                        { "kind", kind },
+                        { "created_objects", created },
+                        { "handles", handles },
+                        { "notes", notes }
+                    };
+                }, 45000);
+            }
 
             if (string.IsNullOrWhiteSpace(protoDwg) && !string.IsNullOrWhiteSpace(kind))
             {
@@ -799,9 +1032,7 @@ namespace TianzhengNativePlugin
             }
 
             if (string.IsNullOrWhiteSpace(protoDwg) || !File.Exists(protoDwg))
-                throw new ArgumentException("prototype_dwg not found (run TZAIGENPROTO in T20/T30 to generate prototypes\\unit_<kind>.dwg): " + protoDwg);
-            if (instances.Count == 0)
-                throw new ArgumentException("instances array is required: [{x, y, z, rotation_deg, properties:{...}}, ...]");
+                throw new ArgumentException("prototype_dwg not found (for column/opening/stair omit prototype_dwg to use zero-prototype direct mode, or run TZAIGENPROTO): " + protoDwg);
 
             return (Dictionary<string, object>)CadDispatcher.InvokeOnIdle(() =>
             {

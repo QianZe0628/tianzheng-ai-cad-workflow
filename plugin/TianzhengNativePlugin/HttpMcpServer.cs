@@ -17,7 +17,7 @@ namespace TianzhengNativePlugin
     /// </summary>
     public class HttpMcpServer
     {
-        public const string SERVER_VERSION = "0.8.0";
+        public const string SERVER_VERSION = "0.9.0";
 
         private readonly int _port;
         private readonly string _prefix;
@@ -194,7 +194,7 @@ namespace TianzhengNativePlugin
                     { "protocolVersion", "2025-03-26" },
                     { "capabilities", new Dictionary<string, object> { { "tools", new Dictionary<string, object> { { "listChanged", false } } } } },
                     { "serverInfo", new Dictionary<string, object> { { "name", "tianzheng-native-mcp" }, { "version", SERVER_VERSION } } },
-                    { "instructions", "Native in-process Tianzheng T20 (V6-V10) & T30 / AutoCAD 2019-2025 MCP server (v0.8.0) with Zero-RVA dynamic PE symbol resolution + multi-site layout voting (TianzhengNativeResolver), zero-dialog universal 天正8 (T8) + AC1027 native 2D+3D saving (TchGeLib::g_nSaveTArchVer + PROXYGRAPHICS=1), direct zero-prototype TDbWall/TDbSlab/TDbSlopeRoof creation, T20+T30 native wall-opening binder, native column section sizing, Prototype Cloner, Dual Background Modes, and GB/T A3 Vector PDF Plotter." }
+                    { "instructions", "Native in-process Tianzheng T20 (V6-V10) & T30 / AutoCAD 2019-2025 MCP server (v0.9.0) with Zero-RVA dynamic PE symbol resolution + multi-site layout voting, zero-dialog universal 天正8 (T8) + AC1027 native 2D+3D saving, 100% ZERO-PROTOTYPE direct RXClass.Create() creation for TDbWall/TDbColumn/TDbOpening/TDbRectStair/TDbArcStair/TDbCurtainWall/TDbSlab/TDbSlopeRoof/TDbDimension2, T20+T30 native wall-opening binder, Dual Background Modes, and GB/T A3 Vector PDF Plotter." }
                 };
             }
             if (method == "ping") return new Dictionary<string, object>();
@@ -287,6 +287,12 @@ namespace TianzhengNativePlugin
                 case "bg_clone_walls": return SideDbEngine.CloneWallsFromTemplate(args);
                 case "bg_clone_objects": return SideDbEngine.CloneObjectsFromPrototype(args);
                 case "bg_create_slab_or_roof": return NativeTianzhengOps.CreateSlabOrRoof(args);
+                case "create_arc_stair":
+                case "bg_create_arc_stair": return NativeTianzhengOps.CreateArcStair(args);
+                case "create_curtain_wall":
+                case "bg_create_curtain_wall": return NativeTianzhengOps.CreateCurtainWalls(args);
+                case "create_dimension":
+                case "bg_create_dimension": return NativeTianzhengOps.CreateDimensions(args);
                 case "bg_merge_dwg": return SideDbEngine.MergeDwg(args);
                 case "set_column_section": return NativeTianzhengOps.SetColumnSection(args);
                 case "bind_openings_to_walls": return WallOpeningBinder.Bind(args);
@@ -469,14 +475,55 @@ namespace TianzhengNativePlugin
                         { "output_dir", new Dictionary<string, object> { { "type", "string" } } },
                         { "background", BgProp() }
                     }, null),
-                ToolDef("bg_clone_objects", "Clone any Tianzheng T20/T30 native prototype object (column, opening, stair, balcony, slab, roof) off-screen in a Side Database with exact placement, rotation, and COM properties.",
+                ToolDef("bg_clone_objects", "Create native Tianzheng T20/T30 objects off-screen in a Side Database. v0.9.0: column, opening, and stair (TDbRectStair) use 100% ZERO-PROTOTYPE direct RXClass.Create() by default when prototype_dwg is omitted!",
                     new Dictionary<string, object> {
                         { "session_id", new Dictionary<string, object> { { "type", "string" } } },
                         { "kind", new Dictionary<string, object> { { "type", "string" } } },
                         { "prototype_dwg", new Dictionary<string, object> { { "type", "string" } } },
                         { "filter_class", new Dictionary<string, object> { { "type", "string" } } },
+                        { "use_direct", new Dictionary<string, object> { { "type", "boolean" }, { "description", "Use zero-prototype direct RXClass.Create() for column/opening/stair (default true when prototype_dwg omitted)" } } },
                         { "instances", new Dictionary<string, object> { { "type", "array" } } }
                     }, new[] { "session_id", "instances" }),
+                ToolDef("bg_create_arc_stair", "Create a native 2D+3D Tianzheng curved/arc staircase (TDbArcStair) directly via RXClass.Create (zero prototypes, zero dialogs). Works on Side-DB session_id or active doc.",
+                    new Dictionary<string, object> {
+                        { "session_id", new Dictionary<string, object> { { "type", "string" } } },
+                        { "cx", new Dictionary<string, object> { { "type", "number" } } },
+                        { "cy", new Dictionary<string, object> { { "type", "number" } } },
+                        { "elevation", new Dictionary<string, object> { { "type", "number" } } },
+                        { "radius_in", new Dictionary<string, object> { { "type", "number" } } },
+                        { "radius_out", new Dictionary<string, object> { { "type", "number" } } },
+                        { "start_angle", new Dictionary<string, object> { { "type", "number" } } },
+                        { "sweep_angle", new Dictionary<string, object> { { "type", "number" } } },
+                        { "step_num", new Dictionary<string, object> { { "type", "integer" } } },
+                        { "stair_height", new Dictionary<string, object> { { "type", "number" } } },
+                        { "slab_thick", new Dictionary<string, object> { { "type", "number" } } },
+                        { "ascent", new Dictionary<string, object> { { "type", "integer" } } },
+                        { "layer", new Dictionary<string, object> { { "type", "string" } } }
+                    }, new[] { "radius_in", "radius_out" }),
+                ToolDef("bg_create_curtain_wall", "Create native 2D+3D Tianzheng straight or curved glass curtain walls (TDbCurtainWall) with automatic mullions/transoms & glass panels directly via RXClass.Create (zero prototypes). Works on Side-DB session_id or active doc.",
+                    new Dictionary<string, object> {
+                        { "session_id", new Dictionary<string, object> { { "type", "string" } } },
+                        { "walls", new Dictionary<string, object> { { "type", "array" }, { "description", "Array of straight {x1,y1,x2,y2} or curved {cx,cy,radius,start_angle,end_angle} curtain wall definitions" } } },
+                        { "height", new Dictionary<string, object> { { "type", "number" } } },
+                        { "thickness", new Dictionary<string, object> { { "type", "number" } } },
+                        { "elevation", new Dictionary<string, object> { { "type", "number" } } },
+                        { "col_num", new Dictionary<string, object> { { "type", "integer" } } },
+                        { "row_num", new Dictionary<string, object> { { "type", "integer" } } },
+                        { "col_u", new Dictionary<string, object> { { "type", "number" } } },
+                        { "col_v", new Dictionary<string, object> { { "type", "number" } } },
+                        { "row_u", new Dictionary<string, object> { { "type", "number" } } },
+                        { "row_v", new Dictionary<string, object> { { "type", "number" } } },
+                        { "layer", new Dictionary<string, object> { { "type", "string" } } }
+                    }, null),
+                ToolDef("bg_create_dimension", "Create native Tianzheng continuous architectural dimensions (TDbDimension2) with GB/T oblique ticks and FangSong text directly via RXClass.Create. Works on Side-DB session_id or active doc.",
+                    new Dictionary<string, object> {
+                        { "session_id", new Dictionary<string, object> { { "type", "string" } } },
+                        { "dimensions", new Dictionary<string, object> { { "type", "array" }, { "description", "Array of {points:[[x,y],...], offset, dim_line_point, scale, texts, layer}" } } },
+                        { "points", new Dictionary<string, object> { { "type", "array" } } },
+                        { "offset", new Dictionary<string, object> { { "type", "number" } } },
+                        { "scale", new Dictionary<string, object> { { "type", "number" } } },
+                        { "layer", new Dictionary<string, object> { { "type", "string" } } }
+                    }, null),
                 ToolDef("bind_openings_to_walls", "Bind floating TDbOpening clones onto their host TDbWall dynamically via tch_kernal.arx exports (supports diagonal walls, multi-story Z filtering, and idempotency). Works on active doc or Side-DB session_id.",
                     new Dictionary<string, object> {
                         { "session_id", new Dictionary<string, object> { { "type", "string" } } },
